@@ -30,6 +30,12 @@ export type Device = { id: string; label: string; createdAt: number; lastSeenAt:
 export type Snapshot = { cursor: string; data: { shares: Share[]; files: StoredFile[]; sites: Site[] } };
 export type Policy = { limitMiB: number; reserveMiB: number; keepVersions: number; maxAgeDays: number };
 export type Status = {
+  collaboration: {
+    origin: string;
+    proxyOrigin: string | null;
+    media: 'disabled' | 'external' | 'onDemand' | 'always';
+    mediaRunning: boolean | null;
+  };
   schemaVersion: number;
   migrations: { version: number; name: string; appliedAt: number }[];
   policy: Policy;

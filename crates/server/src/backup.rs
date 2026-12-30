@@ -1,6 +1,7 @@
 //! Installation snapshots contain the SQLite database and stable credentials.
 //! Never copy process locks, temporary files, logs or arbitrary directory entries.
 use anyhow::{Context, Result, ensure};
+use ash_cloud_collaboration::{DATABASE as COLLAB_DB, TOKEN as COLLAB_TOKEN};
 use ash_cloud_storage::{
     self as storage, DATABASE_FILE,
     backup::{file_digest, snapshot},
@@ -36,8 +37,11 @@ fn regular(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn credentials(dir: &Path) -> Result<Vec<&'static str>> {
-    let mut names = vec![TOKEN];
+fn installation_files(dir: &Path) -> Result<Vec<&'static str>> {
+    let mut names = vec![TOKEN, DATABASE_FILE];
+    if dir.join(COLLAB_TOKEN).try_exists()? || dir.join(COLLAB_DB).try_exists()? {
+        names.extend([COLLAB_TOKEN, COLLAB_DB]);
+    }
     if dir.join(CA).try_exists()? || dir.join(KEY).try_exists()? {
         names.extend([CA, KEY]);
     }
@@ -48,6 +52,14 @@ fn credentials(dir: &Path) -> Result<Vec<&'static str>> {
         ash_cloud_auth::valid_token(fs::read_to_string(dir.join(TOKEN))?.trim()),
         "Invalid admin token"
     );
+    if names.contains(&COLLAB_TOKEN) {
+        let credential = fs::read_to_string(dir.join(COLLAB_TOKEN))?;
+        ensure!(
+            ash_cloud_collaboration::valid_token(credential.trim())
+                && credential.trim() != fs::read_to_string(dir.join(TOKEN))?.trim(),
+            "Invalid collaboration credential"
+        );
+    }
     if names.contains(&KEY) {
         use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
         let cert = CertificateDer::from_pem_file(dir.join(CA)).context("Invalid CA certificate")?;
@@ -64,7 +76,7 @@ fn credentials(dir: &Path) -> Result<Vec<&'static str>> {
 
 fn checksums(dir: &Path) -> Result<BTreeMap<String, String>> {
     let mut files = BTreeMap::new();
-    for name in credentials(dir)?.into_iter().chain([DATABASE_FILE]) {
+    for name in installation_files(dir)? {
         let file = dir.join(name);
         regular(&file)?;
         files.insert(name.to_owned(), file_digest(&file)?);
@@ -85,7 +97,7 @@ fn validate(dir: &Path, manifest: &Manifest) -> Result<()> {
         checksums(dir)? == manifest.files,
         "Backup checksum mismatch"
     );
-    storage::check(&dir.join(DATABASE_FILE))?;
+    check(dir)?;
     Ok(())
 }
 
@@ -102,6 +114,49 @@ fn verified_manifest(dir: &Path) -> Result<Manifest> {
 /// Only inspect the manifest for listing. Full verification runs before restore.
 pub(crate) fn snapshot_time(dir: &Path) -> Result<i64> {
     Ok(load(dir)?.created)
+}
+
+pub fn check(dir: &Path) -> Result<storage::Check> {
+    let report = storage::check(&dir.join(DATABASE_FILE))?;
+    if dir.join(COLLAB_DB).try_exists()? || dir.join(COLLAB_TOKEN).try_exists()? {
+        installation_files(dir)?;
+        storage::backup::check_collaboration(&dir.join(COLLAB_DB))?;
+    }
+    Ok(report)
+}
+
+/// Import a stopped standalone host before this installation first opens collaboration.
+/// No existing database or WAL may be replaced, even if the installation is idle.
+pub fn import_collaboration(source: &Path, dir: &Path) -> Result<()> {
+    regular(source)?;
+    crate::instance::prepare(dir)?;
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("cloud.lock"))?;
+    lock.try_lock()
+        .context("Stop Ash Cloud before importing collaboration")?;
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        ensure!(
+            !dir.join(format!("{COLLAB_DB}{suffix}")).try_exists()?,
+            "Collaboration already initialized. Choose a new data directory"
+        );
+    }
+    let tmp = tempfile::Builder::new()
+        .prefix(".collaboration-")
+        .tempdir_in(dir)?;
+    let copy = tmp.path().join(COLLAB_DB);
+    storage::backup::collaboration_snapshot(source, &copy)?;
+    storage::backup::check_collaboration(&copy)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&copy, fs::Permissions::from_mode(0o600))?;
+    }
+    fs::rename(copy, dir.join(COLLAB_DB))?;
+    Ok(())
 }
 
 pub fn verify(dir: &Path) -> Result<()> {
@@ -143,12 +198,17 @@ fn stage(dest: &Path, write: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
 }
 
 fn create(dir: &Path, dest: &Path, automatic: bool) -> Result<()> {
-    let names = credentials(dir)?;
-    regular(&dir.join(DATABASE_FILE))?;
+    let names = installation_files(dir)?;
     stage(dest, |out| {
+        // Copy the content DB last so its disk reserve also covers collaboration.
+        if names.contains(&COLLAB_DB) {
+            storage::backup::collaboration_snapshot(&dir.join(COLLAB_DB), &out.join(COLLAB_DB))?;
+        }
         snapshot(&dir.join(DATABASE_FILE), &out.join(DATABASE_FILE))?;
         for name in names {
-            fs::copy(dir.join(name), out.join(name))?;
+            if name != DATABASE_FILE && name != COLLAB_DB {
+                fs::copy(dir.join(name), out.join(name))?;
+            }
         }
         let manifest = Manifest {
             format: 1,
@@ -169,7 +229,7 @@ pub fn restore(source: &Path, dest: &Path) -> Result<()> {
     let manifest = verified_manifest(source)?;
     stage(dest, |out| {
         // Copy only known names, then recheck the staged snapshot.
-        for name in credentials(source)?.into_iter().chain([DATABASE_FILE]) {
+        for name in installation_files(source)? {
             fs::copy(source.join(name), out.join(name))?;
         }
         validate(out, &manifest)
@@ -232,10 +292,7 @@ fn daily(dir: &Path, root: &Path, day: i64) -> Result<()> {
     managed.sort_unstable();
     for (_, old) in managed.into_iter().rev().skip(7) {
         if verify(&old).is_ok() {
-            for name in credentials(&old)?
-                .into_iter()
-                .chain([DATABASE_FILE, MANIFEST])
-            {
+            for name in installation_files(&old)?.into_iter().chain([MANIFEST]) {
                 fs::remove_file(old.join(name))?;
             }
             fs::remove_dir(old)?;

@@ -1,3 +1,6 @@
+#[path = "service/collaboration.rs"]
+mod collaboration;
+
 use reqwest::blocking::{
     Client, RequestBuilder, Response,
     multipart::{Form, Part},
@@ -69,7 +72,14 @@ impl Host {
     }
     fn launch(dir: &std::path::Path, port: u16, lan: &Option<String>) -> Child {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_ash-cloud"));
-        cmd.env_remove("ASH_CLOUD_LAN")
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("ASH_LIVEKIT_") {
+                cmd.env_remove(key);
+            }
+        }
+        cmd.env_remove("ASH_COLLABORATION_BEARER_TOKEN")
+            .env("ASH_COLLABORATION_ALLOWED_ORIGIN", "https://editor.example")
+            .env_remove("ASH_CLOUD_LAN")
             .env_remove("ASH_CLOUD_BACKUP_DIR");
         if let Some(ip) = lan {
             cmd.env("ASH_CLOUD_LAN", ip);
@@ -357,6 +367,18 @@ fn lan_https_uses_one_persistent_trust_root() {
         200,
     );
     assert_eq!(info["origin"], base);
+    let bootstrap = fs::read_to_string(host.dir.path().join("collaboration.token")).unwrap();
+    check(
+        client
+            .post(format!("{base}/v1/channels/create"))
+            .bearer_auth(&bootstrap)
+            .json(&json!({"name":"LAN","memberName":"Alice","credential":"a".repeat(64)})),
+        200,
+    );
+    check(
+        client.get(format!("https://{ip}:{}/v1/channels/read", host.port + 1)),
+        404,
+    );
     let site = data(host.deploy("LAN site"), 201);
     let address = site["url"].as_str().unwrap();
     assert!(address.starts_with(&format!("https://{ip}:")));
@@ -922,6 +944,13 @@ fn paired_content_writes_are_attributed_but_only_the_master_can_see_history() {
         );
     }
     check(as_device("/v1/sync?limit=1"), 200);
+    check(
+        host.client
+            .post(host.url("/v1/channels/create"))
+            .bearer_auth(&grant.token)
+            .json(&json!({"name":"team","memberName":"Alice","credential":"a".repeat(64)})),
+        403,
+    );
     let body = Form::new().part("file", Part::bytes(vec![1]).file_name("secret.txt"));
     let file = data(
         host.client

@@ -60,6 +60,7 @@ async fn info(
 ) -> Json<Value> {
     Json(json!({
         "origin":app.url(""),"privateOrigin":app.origin(app.network.port+1),"maxBytes":MAX_UPLOAD,
+        "collaboration":{"protocol":1,"calls":app.collaboration.calls_enabled()},
         "protocol":1,"capabilities":["share","sites","files"],"syncPageLimit":ash_cloud_sync::MAX_PAGE_SIZE,"localAdmin":loopback && app.master(&headers),
     }))
 }
@@ -123,6 +124,10 @@ async fn status(State(app): State<App>) -> Result<Json<Value>> {
     Ok(Json(json!({
         "schemaVersion":SCHEMA_VERSION,"migrations":migrations,
         "policy":describe_policy(policy),
+        "collaboration":{
+            "origin":app.url(""), "proxyOrigin":app.collaboration.proxy().map(|p| &p.origin),
+            "media":app.collaboration.media_mode(),"mediaRunning":app.collaboration.managed_media_running()
+        },
         "usage":{
             "availableBytes":usage.available_bytes,"storedBytes":usage.stored_share_bytes+usage.blob_bytes,
             "logicalShareBytes":usage.logical_share_bytes, "storedShareBytes":usage.stored_share_bytes,

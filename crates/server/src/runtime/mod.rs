@@ -8,6 +8,7 @@ use crate::{App, Db, http::router};
 use anyhow::{Context, Result, ensure};
 use ash_cloud_accounts::Accounts;
 use ash_cloud_auth::{Credentials, Pairing, new_token};
+use ash_cloud_collaboration::{Collaboration, MediaMode, TOKEN as COLLAB_TOKEN};
 use ash_cloud_share::WriteLimits;
 use axum_server::tls_rustls::RustlsConfig;
 use std::{
@@ -49,6 +50,35 @@ async fn shutdown_signal() {
     interrupt.await;
 }
 
+fn collaboration_token(dir: &Path, keys: &Credentials) -> Result<String> {
+    let path = dir.join(COLLAB_TOKEN);
+    let seed = std::env::var_os("ASH_COLLABORATION_BEARER_TOKEN")
+        .map(|s| {
+            s.into_string()
+                .map_err(|_| anyhow::anyhow!("Invalid collaboration credential"))
+        })
+        .transpose()?;
+    let existing = path.try_exists()?;
+    let value = if existing {
+        let value = fs::read_to_string(&path)?.trim().to_owned();
+        ensure!(
+            seed.as_ref().is_none_or(|s| *s == value),
+            "ASH_COLLABORATION_BEARER_TOKEN differs from collaboration.token"
+        );
+        value
+    } else {
+        seed.unwrap_or_else(new_token)
+    };
+    ensure!(
+        ash_cloud_collaboration::valid_token(&value) && !keys.is_master(&value),
+        "Use a separate collaboration credential of at least 32 visible ASCII bytes"
+    );
+    if !existing {
+        write_key(&path, &value)?;
+    }
+    Ok(value)
+}
+
 pub async fn start(dir: &Path, lan: Option<Ipv4Addr>, port: u16) -> Result<()> {
     ensure!((1024..65535).contains(&port), "Invalid port");
     if let Some(ip) = lan {
@@ -69,6 +99,7 @@ pub async fn start(dir: &Path, lan: Option<Ipv4Addr>, port: u16) -> Result<()> {
     let token = fs::read_to_string(&token_path)?.trim().to_owned();
     let keys = Credentials::new(token).context("Invalid admin token")?;
     let db = Db::open(&dir.join(crate::storage::DATABASE_FILE))?;
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let (tls, pairing) = if let Some(ip) = lan {
         let (tls, pairing) = local_tls(dir, ip).await?;
         (Some(tls), Some(pairing))
@@ -82,7 +113,11 @@ pub async fn start(dir: &Path, lan: Option<Ipv4Addr>, port: u16) -> Result<()> {
         pairing,
         sites: Mutex::default(),
     };
+    let collaboration = Collaboration::open(dir, collaboration_token(dir, &keys)?)
+        .await
+        .context("Opening collaboration service")?;
     let app = App {
+        collaboration,
         maintenance: Arc::new(crate::admin::maintenance::Maintenance::new(
             dir.canonicalize()?,
         )),
@@ -98,6 +133,22 @@ pub async fn start(dir: &Path, lan: Option<Ipv4Addr>, port: u16) -> Result<()> {
         .map_err(|_| anyhow::anyhow!("Database cleanup failed"))?;
     let mut servers = JoinSet::new();
     let mut handles = Vec::new();
+    if let Some(proxy) = app.collaboration.proxy() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, proxy.port)).with_context(|| {
+            format!(
+                "Cannot bind collaboration proxy on 127.0.0.1:{}",
+                proxy.port
+            )
+        })?;
+        let handle = axum_server::Handle::new();
+        servers.spawn(listener::serve_proxy(
+            listener,
+            crate::http::collaboration_proxy(&app),
+            handle.clone(),
+            proxy.origin.clone(),
+        ));
+        handles.push(handle);
+    }
     for (ip, tls) in std::iter::once((Ipv4Addr::LOCALHOST, None))
         .chain(lan.map(|ip| (ip, app.network.tls.clone())))
     {
@@ -133,8 +184,18 @@ pub async fn start(dir: &Path, lan: Option<Ipv4Addr>, port: u16) -> Result<()> {
             }
         })
     });
+    let mut recovery = JoinSet::new();
+    if matches!(app.collaboration.media_mode(), MediaMode::Always) {
+        app.collaboration.start_media().await;
+        let service = app.collaboration.clone();
+        recovery.spawn(async move { service.supervise_media().await });
+    }
     let running = instance::Running::register(dir, port, lan)?;
     let backups = crate::backup::schedule(dir);
+    if app.collaboration.calls_enabled() {
+        let service = app.collaboration.clone();
+        recovery.spawn(async move { service.recover().await });
+    }
     let stopping = running.wait_for_stop();
     let signal = shutdown_signal();
     tokio::pin!(stopping, signal);
@@ -143,10 +204,12 @@ pub async fn start(dir: &Path, lan: Option<Ipv4Addr>, port: u16) -> Result<()> {
         tokio::select! {
             _= &mut signal => break,
             _= &mut stopping => break,
+            Some(status)=recovery.join_next()=> {status?; anyhow::bail!("Collaboration worker stopped unexpectedly")},
             Some(status)=servers.join_next()=> {status??; anyhow::bail!("Listener stopped unexpectedly")},
             _=cleanup.tick()=>{if app.db.clean().await.is_err(){eprintln!("Automatic cleanup failed")}}
         }
     }
+    recovery.shutdown().await;
     if let Some(task) = backups {
         task.abort();
     }
@@ -159,5 +222,6 @@ pub async fn start(dir: &Path, lan: Option<Ipv4Addr>, port: u16) -> Result<()> {
     while let Some(status) = servers.join_next().await {
         status??
     }
+    app.collaboration.shutdown().await;
     Ok(())
 }

@@ -4,7 +4,7 @@ Each host runs a single executable. The CLI starts the server, talks to its loop
 
 ## Workspace
 
-The root `ash-cloud` package is the only executable. The nine libraries are Cargo workspace members. Each can be tested with `cargo test --locked -p ash-cloud-NAME`. Cargo resolves the dependencies below in-process.
+The root `ash-cloud` package is the only executable. The ten libraries are Cargo workspace members. Each can be tested with `cargo test --locked -p ash-cloud-NAME`. Cargo resolves the dependencies below in-process.
 
 | Library | Direct workspace dependencies | Responsibility |
 | --- | --- | --- |
@@ -16,9 +16,10 @@ The root `ash-cloud` package is the only executable. The nine libraries are Carg
 | `crates/files` | protocol, storage | Private uploads, file names, link rotation, expiry and downloads |
 | `crates/sites` | protocol, storage | Static manifests, revisions, rollback, port reservation and asset lookup |
 | `crates/sync` | files, share, sites, storage | Full reads, conditional requests, paginated bootstrap and incremental catalog pulls |
-| `crates/server` | All eight libraries above | Axum adapters, permission checks, console assets, TLS, LAN discovery, startup and shutdown |
+| `crates/collaboration` | None | Collaboration v1 routing, long polls, room and channel access, call coordination and optional LiveKit process lifecycle |
+| `crates/server` | All nine libraries above | Axum adapters, permission checks, console assets, TLS, LAN discovery, startup and shutdown |
 
-`src/cli/` owns process control, interface selection, QR display and management commands. It calls the server and protocol libraries, and calls storage directly for `admin check`. The server backup module coordinates SQLite snapshots and installation credentials. The server's `src/http/` maps transport types to domain operations. Its `src/admin/` wires the management routes and fixed console asset list. `src/runtime/` owns listeners, certificates and the instance lock. `sites::Host` lets the server provide TLS and listener handles without a reverse dependency on the server.
+`src/cli/` owns process control, interface selection, QR display and management commands. It calls the server and protocol libraries. The server backup module coordinates SQLite snapshots and installation credentials. The server's `src/http/` maps transport types to domain operations. Its `src/admin/` wires the management routes and fixed console asset list. `src/runtime/` owns listeners, certificates and the instance lock. `sites::Host` lets the server provide TLS and listener handles without a reverse dependency on the server.
 
 | Root directory | Use |
 | --- | --- |
@@ -27,7 +28,7 @@ The root `ash-cloud` package is the only executable. The nine libraries are Carg
 | `deploy/` | Release targets, cross-compilation helpers and packaging |
 | `tests/` and `scripts/` | Process integration, compatibility and deployment tests |
 
-All three platforms use one process, one data directory and one `ash-cloud up` command. No source directories or auxiliary services are needed at runtime.
+All three platforms use one data directory and one `ash-cloud up` command. The default deployment is a single process. Calls optionally connect to an external or separately installed LiveKit server.
 
 ## Access boundaries
 
@@ -35,12 +36,20 @@ All three platforms use one process, one data directory and one `ash-cloud up` c
 | --- | --- | --- |
 | Loopback HTTP on the main port | Console, content management, `/v1/admin/*` and pairing code issuance | Original admin token for installation management. A paired token can only manage content. |
 | LAN HTTPS on the main port | Public Share, download links, console, content management and pair redemption | Pair with a one-time code. Manage content with a paired token or the original key. |
+| Main port on loopback or LAN | Collaboration rooms, channels and calls | Separate deployment, member and resource credentials. Browser origins require an explicit allowlist. |
+| Optional dedicated loopback port | Collaboration API behind a local HTTPS reverse proxy such as Tailscale Serve | Loopback peer, configured HTTPS authority and forwarded protocol. Same collaboration credentials and browser origin checks as the main port. |
 | Main port plus one | Private chat snapshots | Separate owner and reader credentials, with no public pages or installation routes. |
 | Assigned site port | Assets of one active deployment | A separate browser origin with no console or management API. |
 
 The installation routes have no cross-origin browser grants. The server mounts them on the loopback listener only. A device ID is a random public handle independent of the token verifier. Revocation removes one verifier. Subsequent content authorization requests must succeed with a different credential. A capability already distributed for a particular link has its own lifetime.
 
 LAN discovery carries a nonce and service port. The Ash desktop client keeps discovery, trust and credential handling in `src/ash/platform/ashCloud` and its settings and scanner in `src/ash/sessions/contrib/share`. A future mobile client can use the same [pairing contract](pairing-v1.md), native camera, scoped trust and secure storage.
+
+## Collaboration
+
+The collaboration crate mounts `/v1/document-collaboration/rooms/*`, `/v1/channels/*` and `/v1/calls/*` on the main Axum router. The optional proxy listener mounts only these routes. All listeners share a single collaboration runtime and LiveKit launcher. Origin and bearer checks run separately from the content CORS layer. Up to 48 of 64 concurrent requests can be long polls. Tokio watch notifications wake waiting requests after a change. Polls recheck persisted state every 250 ms and return after 25 seconds.
+
+The HTTP adapter uses the pinned Ash room, channel and call stores. Their component migrations own `collaboration.sqlite3`. This preserves the standalone schema and keeps the content ledger and database integrity checks independent. The installation lock protects a single coordinator. Per-call locks serialize media operations. Unfinished work stays in the call store and is retried after restart. Only the LiveKit administration adapter is linked into Cloud. [Deployment details](collaboration.md) cover credentials, data import and optional child ownership.
 
 ## Storage and transactions
 

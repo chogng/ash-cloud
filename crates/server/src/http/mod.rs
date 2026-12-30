@@ -37,11 +37,21 @@ pub(crate) fn router(app: App, private: bool, loopback: bool) -> Router {
     if !private {
         router = router
             .merge(admin::routes(&app, loopback))
+            .merge(app.collaboration.routes())
             .merge(pairing::routes(loopback))
             .route("/f/{key}", get(files::download_link));
     }
+    http_layers(router.with_state(app))
+}
+
+// This listener is behind a local reverse proxy. Never merge loopback admin,
+// pairing, site, file or share routes, even when the proxy is on this host.
+pub(crate) fn collaboration_proxy(app: &App) -> Router {
+    http_layers(app.collaboration.routes())
+}
+
+fn http_layers(router: Router) -> Router {
     router
-        .with_state(app)
         .layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
             Duration::from_secs(120),

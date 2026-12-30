@@ -2,7 +2,7 @@
 //! Jobs outlive the originating HTTP request, including the 120s timeout.
 use crate::{
     ApiError, App, Result, backup,
-    storage::{self, DATABASE_FILE, now},
+    storage::{DATABASE_FILE, now},
 };
 use anyhow::ensure;
 use axum::{Json, extract::State, http::StatusCode};
@@ -83,7 +83,13 @@ impl Maintenance {
                     .symlink_metadata()
                     .ok()
                     .filter(|m| m.is_file())
-                    .map(|m| m.len());
+                    .map(|m| {
+                        m.len()
+                            + path
+                                .join(ash_cloud_collaboration::DATABASE)
+                                .symlink_metadata()
+                                .map_or(0, |db| db.len())
+                    });
                 entries.push(json!({"id":id,"createdAt":created,"bytes":bytes}));
             }
         }
@@ -95,7 +101,7 @@ impl Maintenance {
         let root = self.dir.join(SNAPSHOTS);
         match task {
             Task::Check {} => {
-                let report = storage::check(&self.dir.join(DATABASE_FILE))?;
+                let report = backup::check(&self.dir)?;
                 Ok(
                     json!({"blobs":report.blobs,"bodies":report.share_bodies,"version":report.version}),
                 )

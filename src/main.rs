@@ -6,7 +6,10 @@ use cli::control;
 use std::{net::Ipv4Addr, path::PathBuf};
 
 #[derive(Parser)]
-#[command(version, about = "Local-first Ash sharing, static sites and files")]
+#[command(
+    version,
+    about = "Local-first Ash sharing, sites, files and collaboration"
+)]
 struct Args {
     #[arg(long, global = true, env = "ASH_CLOUD_DATA")]
     data_dir: Option<PathBuf>,
@@ -51,8 +54,12 @@ enum Command {
     Status,
     /// Gracefully stop the service for this data directory.
     Down,
+    /// Preview uninstall. Add --yes to stop this instance and remove the executable.
+    Uninstall(cli::uninstall::Options),
     /// Print the administrator credential for the local installation.
     Token,
+    /// Print the separate bootstrap credential for creating collaboration spaces.
+    CollaborationToken,
     /// Publish an HTML file or a static build directory from this machine.
     Publish {
         name: String,
@@ -100,6 +107,14 @@ async fn main() -> Result<()> {
         Command::Admin { action } => action.execute(&dir).await?,
         Command::Status => return control::status(&dir).await,
         Command::Down => return control::down(&dir).await,
+        Command::Uninstall(options) => return options.run(&dir).await,
+        Command::CollaborationToken => {
+            println!(
+                "{}",
+                std::fs::read_to_string(dir.join(ash_cloud_server::COLLABORATION_TOKEN))?.trim()
+            );
+            return Ok(());
+        }
         Command::Token => {
             println!(
                 "{}",

@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 pub enum Admin {
     /// Check data integrity and pending migrations without modifying the database.
     Check,
+    /// Copy a stopped ash-collab-server database before the first Cloud start.
+    ImportCollaboration { source: PathBuf },
     /// Create and verify a private installation snapshot in a new directory.
     Backup { destination: PathBuf },
     /// Verify credentials, file checksums, schema and SQLite integrity.
@@ -88,6 +90,10 @@ impl Admin {
                 backup::vacuum(dir)?;
                 Ok(json!({"ok":true,"compacted":true}))
             }
+            Self::ImportCollaboration { source } => {
+                backup::import_collaboration(&source, dir)?;
+                Ok(json!({"ok":true,"imported":source}))
+            }
             Self::Check => check(dir).await,
             Self::Policy {
                 limit_mib,
@@ -143,8 +149,8 @@ impl Admin {
 }
 
 async fn check(dir: &Path) -> Result<Value> {
-    let path = dir.join(ash_cloud_storage::DATABASE_FILE);
-    let report = tokio::task::spawn_blocking(move || ash_cloud_storage::check(&path)).await??;
+    let path = dir.to_owned();
+    let report = tokio::task::spawn_blocking(move || backup::check(&path)).await??;
     Ok(json!({
         "ok":true,"schemaVersion":report.version,"targetVersion":ash_cloud_storage::SCHEMA_VERSION,
         "pending":report.pending,"verifiedShareBodies":report.share_bodies,"verifiedBlobs":report.blobs,

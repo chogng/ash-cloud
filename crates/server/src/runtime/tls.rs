@@ -55,7 +55,6 @@ pub(super) async fn local_tls(dir: &Path, ip: Ipv4Addr) -> Result<(RustlsConfig,
     leaf.not_after = OffsetDateTime::now_utc() + time::Duration::days(365);
     let key = KeyPair::generate()?;
     let cert = leaf.signed_by(&key, &issuer)?;
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let pairing = Pairing::new(fs::read_to_string(&ca_path)?, digest(cert.der()));
     let tls = RustlsConfig::from_der(vec![cert.der().to_vec()], key.serialize_der()).await?;
     Ok((tls, pairing))

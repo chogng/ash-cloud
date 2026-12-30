@@ -34,7 +34,7 @@ def pack(platform, stage, out, windows_toolchain):
         shutil.copyfile(binaries[0], binary)
     binary.chmod(0o755)
     entries = [binary, ROOT / "README.md", ROOT / "QUICKSTART.zh-CN.md"]
-    entries += [ROOT / "docs" / name for name in ("architecture.md", "pairing-v1.md")]
+    entries += [ROOT / "docs" / name for name in ("architecture.md", "pairing-v1.md", "collaboration.md")]
 
     def archive_name(path):
         return "docs/" + path.name if path.parent == ROOT / "docs" else path.name

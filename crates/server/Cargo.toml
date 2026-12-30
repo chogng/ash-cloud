@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+ash-cloud-collaboration.workspace = true
 ash-cloud-accounts.workspace = true
 ash-cloud-auth.workspace = true
 ash-cloud-files.workspace = true

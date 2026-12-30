@@ -155,7 +155,7 @@ export function DatabasePage() {
             onClick={() =>
               open(
                 <Confirm title="创建本机备份" danger={false} label="创建备份" run={() => start('backup')}>
-                  将创建并校验当前数据库、主密钥和证书的副本。备份占用服务器磁盘空间，请妥善保管，定期移至安全位置。
+                  将备份并校验内容库、协作库、凭据和证书。备份占用服务器磁盘空间，请妥善保管，定期移至安全位置。
                 </Confirm>,
               )
             }
@@ -371,7 +371,49 @@ export function Settings() {
             <Address name="私有分享" value={info.privateOrigin} />
           </Panel>
         </div>
-        <Security />
+        <div>
+          <Security />
+          {status && (
+            <Panel title="协作服务">
+              <Address name="协作地址" value={status.collaboration.origin} />
+              {status.collaboration.proxyOrigin && (
+                <Address name="协作代理地址" value={status.collaboration.proxyOrigin} />
+              )}
+              <div className="line">
+                频道、消息与文档<b>已启用</b>
+              </div>
+              <div className="line">
+                LiveKit 通话
+                <b>
+                  {
+                    {
+                      disabled: '未配置',
+                      external: '外部服务',
+                      onDemand: '本机按需启动',
+                      always: '随 Ash Cloud 常驻',
+                    }[status.collaboration.media]
+                  }
+                </b>
+              </div>
+              {(status.collaboration.media === 'onDemand' || status.collaboration.media === 'always') && (
+                <div className="line">
+                  本机媒体进程
+                  <b>
+                    {status.collaboration.mediaRunning === null
+                      ? '状态更新中'
+                      : status.collaboration.mediaRunning
+                        ? '运行中'
+                        : status.collaboration.media === 'always'
+                          ? '等待重启'
+                          : '等待通话'}
+                  </b>
+                </div>
+              )}
+              <p>创建空间时，在服务器上运行以下命令获取协作密钥。其他成员通过邀请加入。</p>
+              <Address name="查看协作密钥" value="ash-cloud collaboration-token" />
+            </Panel>
+          )}
+        </div>
       </div>
     </>
   );

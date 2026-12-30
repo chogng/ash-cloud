@@ -1,10 +1,10 @@
 # Ash Cloud
 
-A Rust service for sharing Ash snapshots, publishing static sites and transferring files on a trusted LAN. The console, HTTPS server and SQLite engine ship in one binary. The running service needs no cloud provider, account, DNS server, container or separate reverse proxy.
+A Rust service for sharing snapshots, publishing sites, transferring files and collaborating on a trusted LAN. The console, HTTPS server and SQLite engine ship in one binary. The running service needs no cloud provider, account, DNS server, container or separate reverse proxy.
 
 ## Install a release
 
-[中文快速开始](QUICKSTART.zh-CN.md) · [Architecture](docs/architecture.md) · [Pairing v1](docs/pairing-v1.md)
+[中文快速开始](QUICKSTART.zh-CN.md) · [Architecture](docs/architecture.md) · [Pairing v1](docs/pairing-v1.md) · [Collaboration and LiveKit](docs/collaboration.md)
 
 Only the hosting device needs this CLI. Extract the matching archive to a stable directory. The binary includes the console and SQLite. No build tools are required to run it.
 
@@ -14,6 +14,8 @@ Only the hosting device needs this CLI. Extract the matching archive to a stable
 | Linux x86_64 | `ash-cloud-linux-x64.tar.gz` | `ash-cloud` |
 | Linux aarch64 | `ash-cloud-linux-arm64.tar.gz` | `ash-cloud` |
 | Windows x64 | `ash-cloud-windows-x64.zip` | `ash-cloud.exe` |
+
+**Upgrading from ash-collab-server?** [Import its database](docs/collaboration.md#import-an-existing-host) before starting this version for the first time.
 
 Open a terminal in the extracted directory on a trusted network.
 
@@ -36,9 +38,13 @@ Open **Settings → Ash Cloud** in Ash Desktop on the same LAN. Select **Pair wi
 - `up` selects a private LAN IPv4 address, starts a background process and displays a QR and a matching single-use code valid for five minutes. Redirected output omits the QR by default. Use `up --qr` or `pair --qr` to include it. Treat the entire output as private. Use `ash-cloud pair` for each additional device or to replace an expired or unused code. Only share codes with trusted administrators.
 - `status` shows the console, LAN address and data directory. `down` requests a clean shutdown through that directory. These commands leave system startup settings and firewall rules unchanged.
 - `start` runs in the foreground. Use `start --lan 192.168.1.10` in an OS service manager if the host must restart unattended. Use the same account and data directory. Run one instance per data directory.
-- To choose a specific interface, use `up --lan 192.168.1.10`. Use `up --local` or `start` for loopback only. The `ASH_CLOUD_LAN` environment variable also selects an address. To change the port, pass `--port 8976` on startup and on local upload, share and publish commands. The following port is reserved for private chat links.
+- To choose a specific interface, use `up --lan 192.168.1.10`. Use `up --local` or `start` for loopback only. A separately configured collaboration proxy remains reachable through its reverse proxy. The `ASH_CLOUD_LAN` environment variable also selects an address. To change the port, pass `--port 8976` on startup and on local upload, share and publish commands. The following port is reserved for private chat links.
 - Default data lives under `~/.local/share/ash-cloud` on Unix (`$XDG_DATA_HOME/ash-cloud` if set) and `%LOCALAPPDATA%\Ash Cloud` on Windows. Use `--data-dir` or `ASH_CLOUD_DATA` to override it for every command. Keep this directory private, outside any published content.
 - Open [the local console](http://127.0.0.1:8876/) on the host and enter the output of `token`. The optional sign-in preference keeps the key in tab session storage. The browser signs out after 30 idle minutes by default. Change this in **系统设置**. Open **概览 → 连接信息** for client settings.
+
+## Channels, shared documents and calls
+
+The main listener also hosts document collaboration, channels, notes and messages. Use `./ash-cloud collaboration-token` on the host to create a space. Each member joins using a separate invitation. Configure the editor origin for notes and documents. LiveKit can run externally, launch on demand, or start with Cloud and restart automatically after an exit. A dedicated loopback listener lets [Tailscale Serve](docs/collaboration.md#tailscale-serve) keep existing collaboration addresses without exposing the console. See [connection, migration and media settings](docs/collaboration.md).
 
 ## Connect another device
 
@@ -139,7 +145,7 @@ Open **系统设置 → 存储与清理策略** on the local console with the or
 
 ## HTTP endpoints
 
-All management calls for Sites, Files, `GET /v1/info`, `GET /v1/sync` and `GET /v1/shares` require the admin bearer token or a paired device token. A single administrator controls this installation. There are no per-user workspaces.
+All management calls for Sites, Files, `GET /v1/info`, `GET /v1/sync` and `GET /v1/shares` require the admin bearer token or a paired device token. One installation administrator controls the content catalog. Collaboration spaces have independent members and permissions.
 
 | Method and path | Behavior |
 | --- | --- |
@@ -185,7 +191,7 @@ The share, site, file and device list endpoints accept `?limit=100&offset=0`. Th
 
 **数据库** manages web snapshots in `web-backups/` under the selected data directory. Only one console job runs at a time. GET the maintenance status until the job ends. The last job report is kept in memory until another job or restart. A restore verifies its source and creates a separate installation under `web-restores/`. Record the returned directory, stop the original service and point `--data-dir` at the new installation to switch. Protect these directories and copy important backups to separate storage. CLI snapshots and scheduled retention remain independent.
 
-A manual backup works while running or stopped. Choose a new private directory outside any published content. Snapshots contain the admin token, all content, device credentials and, when present, the CA key and certificate. Treat them as secrets. Store them on a protected volume with enough free space for the complete database.
+A manual backup works while running or stopped. Choose a new private directory outside any published content. Snapshots contain the admin token, all content, device credentials and, when present, the collaboration database and bootstrap credential, CA key and certificate. Back up the host's `collaboration.json`, LiveKit executable, YAML and media secret separately. Treat backups as secrets. Store them on a protected volume with enough free space for the complete database.
 
 ```sh
 ./ash-cloud admin backup ./private-snapshots/before-upgrade
@@ -204,13 +210,25 @@ After large deletions, SQLite can reuse free pages. To shrink the file, back up 
 
 A fresh server certificate is issued at each LAN start using the persistent local CA. Restart at least annually to renew it.
 
+## Uninstall
+
+Run `./ash-cloud uninstall` to preview the executable and data paths. Include the same `--data-dir` or `ASH_CLOUD_DATA` used at startup. Add `--purge` to preview the local files marked for permanent deletion. Review the plan and [back up](#backup-and-updates) anything needed for recovery first. On Windows use `.\ash-cloud.exe`.
+
+| Command | Result |
+| --- | --- |
+| `./ash-cloud uninstall --yes` | Stop the selected instance and its managed LiveKit. Remove the running CLI executable and retain data for reinstallation. |
+| `./ash-cloud uninstall --purge --yes` | Also delete the installation's databases, credentials, certificates, settings, logs and standard runtime files under `livekit/`. |
+| `./ash-cloud uninstall --purge --keep-binary --yes` | Remove only the selected installation's local data. Useful for a binary shared by multiple instances. |
+
+Removal uses known installation filenames and the instance lock. Backups, web restores, other files and external media paths remain in place and can contain secrets. The command leaves Tailscale Serve, OS trust and external startup jobs unchanged. In a source checkout the launcher and repository remain. Running the launcher again rebuilds a missing native executable.
+
 ## Build from source
 
-The [workspace architecture](docs/architecture.md) separates nine Rust libraries from the single CLI. Console assets in `admin/` and SQL in `migrations/` are compiled into the executable. The release tooling and target definitions live in `deploy/`.
+The [workspace architecture](docs/architecture.md) separates ten Rust libraries from the single CLI. Console assets in `admin/` and SQL in `migrations/` are compiled into the executable. The release tooling and target definitions live in `deploy/`.
 
 For frontend development, use Node.js 22 or newer, then run `npm ci --prefix admin` and `npm run build --prefix admin` before rebuilding Rust. Commit the generated `admin/dist/app.js` with the React and TypeScript sources. The build type-checks the console and tests cursor handling. Normal Cargo builds and installed binaries use the embedded assets without Node.js.
 
-A current stable Rust toolchain, a native C toolchain and CMake are required. On Windows use a Visual Studio developer shell with the C++ build tools and Windows SDK. Run `cargo build --release --locked` or `cargo install --path . --locked`. The checkout launcher `./ash-cloud build` builds the native executable on Unix.
+A current stable Rust toolchain, a native C toolchain and CMake are required. Cargo fetches the shared Ash collaboration libraries from a pinned Git revision. A sibling checkout is only needed for the optional desktop compatibility scripts. On Windows use a Visual Studio developer shell with the C++ build tools and Windows SDK. Run `cargo build --release --locked` or `cargo install --path . --locked`. The checkout launcher `./ash-cloud build` builds the native executable on Unix.
 
 For packaging from macOS, install the Rust targets below, Xcode command line tools, Zig and MinGW-w64. The build uses the existing Rustls provider, bundled SQLite and the self-contained musl linker on Linux. The Windows GNU build uses the assembly objects shipped with aws-lc-sys. No provider credentials are needed.
 

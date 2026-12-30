@@ -8,10 +8,12 @@ import re
 import os
 from pathlib import Path
 import secrets
+import shutil
 import socket
 import ssl
 import subprocess
 import tempfile
+import time
 import urllib.error
 import urllib.request
 
@@ -26,6 +28,76 @@ def free_port_pair():
             except OSError:
                 continue
     raise RuntimeError("No free port pair")
+
+
+def check_uninstall(source, root):
+    # Exercise executable removal only on a separate copy of the artifact.
+    binary = root / ("disposable cloud" + source.suffix)
+    data = root / "uninstall test"
+    port = free_port_pair()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("ASH_")}
+
+    def run(*args, fail=False, directory=None):
+        result = subprocess.run(
+            [binary, "--data-dir", directory or data, "--port", str(port), *args],
+            env=env, cwd=root, capture_output=True, timeout=45,
+        )
+        assert (result.returncode != 0) == fail, result.stderr
+        return result.stdout
+
+    def removed():
+        # Windows finishes removing an executable after process exit.
+        for _ in range(100):
+            if not binary.exists():
+                return
+            time.sleep(0.05)
+        raise AssertionError("Disposable executable still exists")
+
+    shutil.copy2(source, binary)
+    data.mkdir()
+    extra = data / "unrelated.txt"
+    extra.write_text("keep")
+    run("uninstall", "--purge", "--yes", fail=True)
+    try:
+        run("up", "--local")
+        token = (data / "admin.token").read_bytes()
+        assert b"Preview only" in run("uninstall", "--purge")
+        run("status")
+        run("uninstall", "--yes")
+        removed()
+        assert not (data / "running.json").exists()
+        assert (data / "admin.token").read_bytes() == token
+
+        shutil.copy2(source, binary)
+        run("admin", "check")
+        run("up", "--local")
+        backup = data / "web-backups" / "snapshot"
+        run("admin", "backup", backup)
+        run("uninstall", "--purge", "--yes", directory=backup, fail=True)
+        media = data / "livekit"
+        if os.name != "nt":
+            alias = root / "linked directory"
+            alias.symlink_to(data, target_is_directory=True)
+            run("uninstall", "--purge", "--yes", directory=str(alias) + os.sep, fail=True)
+            media.symlink_to(root, target_is_directory=True)
+            run("uninstall", "--purge", "--yes", fail=True)
+            run("status")
+            media.unlink()
+        media.mkdir()
+        (media / "api.secret").write_text("disposable")
+        run("uninstall", "--purge", "--keep-binary", "--yes")
+        run("admin", "verify-backup", backup)
+        assert extra.read_text() == "keep" and not media.exists()
+        assert sorted(p.name for p in data.iterdir()) == ["unrelated.txt", "web-backups"]
+        data = root / "clean uninstall"
+        run("up", "--local")
+        run("uninstall", "--purge", "--yes")
+        removed()
+        assert not data.exists()
+        print("Passed uninstall preview, stop, data retention, purge and backup protection")
+    finally:
+        if (data / "running.json").exists():
+            subprocess.run([source, "--data-dir", data, "down"], env=env, check=True)
 
 
 def check_discovery(lan, port):
@@ -276,3 +348,5 @@ if __name__ == "__main__":
         parser.error("--discovery requires --lan or --auto")
     with tempfile.TemporaryDirectory(prefix="ash cloud ") as work:
         smoke(args.executable.resolve(), Path(work), args.lan, args.discovery, args.auto)
+        if not (args.lan or args.auto):
+            check_uninstall(args.executable.resolve(), Path(work))

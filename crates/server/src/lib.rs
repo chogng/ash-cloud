@@ -6,6 +6,7 @@ mod runtime;
 use ash_cloud_storage as storage;
 
 use ash_cloud_accounts::Accounts;
+pub use ash_cloud_collaboration::TOKEN as COLLABORATION_TOKEN;
 use ash_cloud_share::WriteLimits;
 use http::{ApiError, Result};
 pub use runtime::{instance, start};
@@ -18,6 +19,7 @@ use ash_cloud_protocol::{InvalidLifetime, MAX_UPLOAD, MIB};
 #[derive(Clone)]
 struct App {
     db: Db,
+    collaboration: ash_cloud_collaboration::Collaboration,
     maintenance: Arc<admin::maintenance::Maintenance>,
     network: Arc<runtime::Network>,
     accounts: Accounts,
