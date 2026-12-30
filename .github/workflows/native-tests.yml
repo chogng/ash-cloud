@@ -14,12 +14,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Test API, storage and CLI
-        run: cargo test --locked
+        run: cargo test --locked --workspace
       - name: Build native server
         run: cargo build --locked --release
       - name: Verify standalone deployment
         if: runner.os != 'Windows'
-        run: python3 scripts/smoke.py target/release/ash-cloud
+        run: |
+          python3 scripts/smoke.py target/release/ash-cloud
+          python3 scripts/smoke.py target/release/ash-cloud --auto
       - name: Verify standalone Windows deployment
         if: runner.os == 'Windows'
-        run: python scripts/smoke.py target/release/ash-cloud.exe
+        run: |
+          python scripts/smoke.py target/release/ash-cloud.exe
+          python scripts/smoke.py target/release/ash-cloud.exe --auto

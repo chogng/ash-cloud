@@ -473,3 +473,140 @@ fn ash_desktop_health_and_admin_preflight() {
     assert_eq!(info["protocol"], 1);
     assert_eq!(info["capabilities"], json!(["share", "sites", "files"]));
 }
+
+#[test]
+fn local_management_is_separate_from_share_and_reports_live_usage() {
+    let host = Host::start();
+    for asset in [
+        "/",
+        "/app.js",
+        "/content.js",
+        "/api.js",
+        "/ui.js",
+        "/devices.js",
+        "/style.css",
+    ] {
+        let response = check(host.client.get(host.url(asset)), 200);
+        assert!(!response.text().unwrap().contains(&host.token));
+    }
+    for path in ["/v1/admin/status", "/v1/admin/devices"] {
+        check(host.client.get(host.url(path)), 401);
+        check(
+            host.client
+                .get(format!("http://127.0.0.1:{}{path}", host.port + 1))
+                .bearer_auth(&host.token),
+            404,
+        );
+        let response = check(
+            host.admin("GET", path)
+                .header("origin", "http://example.org"),
+            200,
+        );
+        assert!(
+            !response
+                .headers()
+                .contains_key("Access-Control-Allow-Origin")
+        );
+    }
+    let id = share_id();
+    let url = host.url(&format!("/v1/shares/{id}"));
+    let other = host.url(&format!("/v1/shares/{}", share_id()));
+    let owner = "1".repeat(64);
+    let a = data(upload(&host.client, &url, &owner), 201);
+    let b = data(upload(&host.client, &other, &owner), 201);
+    assert_eq!(a["version"], b["version"]);
+    let usage = || data(host.admin("GET", "/v1/admin/status"), 200)["usage"].clone();
+    let size = usage()["storedShareBytes"].as_u64().unwrap();
+    assert!(size > 0);
+    assert_eq!(usage()["logicalShareBytes"], size * 2);
+    check(host.admin("DELETE", &format!("/v1/shares/{id}")), 204);
+    assert_eq!(usage()["logicalShareBytes"], size);
+    assert_eq!(usage()["storedShareBytes"], size);
+    check(host.client.get(&other).bearer_auth(&owner), 200);
+    check(host.client.delete(&other).bearer_auth(&owner), 204);
+    assert_eq!(usage()["storedShareBytes"], 0);
+}
+
+#[test]
+fn only_owners_can_replace_pages_and_must_match_the_current_version() {
+    let host = Host::start();
+    let id = share_id();
+    let url = host.url(&format!("/v1/shares/{id}"));
+    let owner = "a".repeat(64);
+    let pages = |text: &str, credential: &str| {
+        host.client.put(&url).bearer_auth(credential).json(&json!([{
+        "path":"index.html","contentType":"text/html","content":format!("<!doctype html><svg></svg>{text}")
+    }]))
+    };
+    let first = data(pages("one", &owner).query(&[("ttl", 0)]), 201);
+    let version = first["version"].as_str().unwrap();
+    check(pages("two", &host.token).header("If-Match", version), 403);
+    check(pages("two", &owner), 409);
+    let second = data(pages("two", &owner).header("If-Match", version), 200);
+    assert_ne!(first["version"], second["version"]);
+    assert_eq!(first["sharedAt"], second["sharedAt"]);
+    assert!(second.get("expiresAt").is_none());
+    check(pages("three", &owner).header("If-Match", version), 409);
+    assert_eq!(data(pages("two", &owner), 200), second);
+    assert!(
+        check(host.client.get(host.url(&format!("/s/{id}/"))), 200)
+            .text()
+            .unwrap()
+            .ends_with("two")
+    );
+}
+
+#[test]
+fn sync_requires_authorization_and_revalidates_public_metadata() {
+    let host = Host::start();
+    let url = host.url("/v1/sync");
+    let private = format!("http://127.0.0.1:{}", host.port + 1);
+    check(host.client.get(&url), 401);
+    check(
+        host.client
+            .get(format!("{private}/v1/sync"))
+            .bearer_auth(&host.token),
+        404,
+    );
+    let pull = || host.admin("GET", "/v1/sync");
+    let initial = check(pull(), 200);
+    let tag = initial.headers()["etag"].clone();
+    assert_eq!(
+        initial.json::<Value>().unwrap(),
+        json!({"shares":[],"sites":[],"files":[]})
+    );
+    let owner = "1".repeat(64);
+    let reader = "2".repeat(64);
+    let id = share_id();
+    check(
+        upload(&host.client, &format!("{private}/v1/shares/{id}"), &owner)
+            .header("x-ash-share-reader", &reader),
+        201,
+    );
+    let cached = check(pull().header("If-None-Match", &tag), 304);
+    assert!(cached.bytes().unwrap().is_empty());
+    check(
+        host.client
+            .get(&url)
+            .header("If-None-Match", &tag)
+            .bearer_auth(&owner),
+        401,
+    );
+
+    let path = host.url(&format!("/v1/shares/{}", share_id()));
+    check(upload(&host.client, &path, &owner), 201);
+    let changed = check(pull().header("If-None-Match", &tag), 200);
+    let second = changed.headers()["etag"].clone();
+    assert_ne!(tag, second);
+    let body = changed.json::<Value>().unwrap();
+    assert_eq!(body["shares"], data(host.admin("GET", "/v1/shares"), 200));
+    let serialized = body.to_string();
+    for hidden in [&id, &owner, &reader, &host.token] {
+        assert!(!serialized.contains(hidden.as_str()));
+    }
+    check(host.client.delete(&path).bearer_auth(&owner), 204);
+    assert_eq!(
+        check(pull().header("If-None-Match", &second), 200).headers()["etag"],
+        tag
+    );
+}

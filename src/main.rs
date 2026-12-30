@@ -1,7 +1,8 @@
 mod cli;
 use anyhow::Result;
-use ash_cloud::control;
+use ash_cloud_protocol::{DEFAULT_TTL_SECONDS, MAX_TTL_SECONDS};
 use clap::{Parser, Subcommand};
+use cli::control;
 use std::{net::Ipv4Addr, path::PathBuf};
 
 #[derive(Parser)]
@@ -23,11 +24,28 @@ enum Command {
         #[arg(long, env = "ASH_CLOUD_LAN")]
         lan: Option<Ipv4Addr>,
     },
-    /// Run in the background until stopped. Use --lan to enable LAN discovery.
+    /// Start in the background. Auto-detect a private LAN and show a pairing code.
     Up {
-        /// Bind HTTPS on this private IPv4 address.
+        /// Include the pairing QR even when stdout is redirected.
+        #[arg(long)]
+        qr: bool,
+        /// Serve only on loopback, without discovery or pairing.
+        #[arg(long, conflicts_with = "lan")]
+        local: bool,
+        /// Override automatic selection with a specific private IPv4 address.
         #[arg(long, env = "ASH_CLOUD_LAN")]
         lan: Option<Ipv4Addr>,
+    },
+    /// Replace the current pairing code for the running LAN server.
+    Pair {
+        /// Include the pairing QR even when stdout is redirected.
+        #[arg(long)]
+        qr: bool,
+    },
+    /// Inspect storage and manage paired devices on this installation.
+    Admin {
+        #[command(subcommand)]
+        action: cli::admin::Admin,
     },
     /// Check the running service for this data directory.
     Status,
@@ -50,7 +68,7 @@ enum Command {
         path: PathBuf,
         #[arg(long)]
         share: bool,
-        #[arg(long,default_value_t=604800,value_parser=clap::value_parser!(u32).range(..=31536000))]
+        #[arg(long, default_value_t = DEFAULT_TTL_SECONDS as u32, value_parser = clap::value_parser!(u32).range(..=MAX_TTL_SECONDS))]
         ttl: u32,
     },
     /// Share a UTF-8 text or Markdown snapshot.
@@ -58,7 +76,7 @@ enum Command {
         path: PathBuf,
         #[arg(long)]
         title: Option<String>,
-        #[arg(long,default_value_t=604800,value_parser=clap::value_parser!(u32).range(..=31536000))]
+        #[arg(long, default_value_t = DEFAULT_TTL_SECONDS as u32, value_parser = clap::value_parser!(u32).range(..=MAX_TTL_SECONDS))]
         ttl: u32,
     },
 }
@@ -71,7 +89,15 @@ async fn main() -> Result<()> {
     };
     let local = || cli::Local::new(&dir, args.port);
     let value = match args.command {
-        Command::Up { lan } => return control::up(&dir, args.port, lan).await,
+        Command::Up { lan, local, qr } => {
+            let lan = match (lan, local) {
+                (None, false) => Some(cli::lan::detect_lan()?),
+                _ => lan,
+            };
+            return control::up(&dir, args.port, lan, qr).await;
+        }
+        Command::Pair { qr } => return control::pair(&dir, qr).await,
+        Command::Admin { action } => action.execute(&dir).await?,
         Command::Status => return control::status(&dir).await,
         Command::Down => return control::down(&dir).await,
         Command::Token => {
@@ -82,7 +108,7 @@ async fn main() -> Result<()> {
             return Ok(());
         }
         Command::Start { lan } => {
-            return ash_cloud::server::start(&dir, lan, args.port).await;
+            return ash_cloud_server::start(&dir, lan, args.port).await;
         }
         Command::Publish {
             name,

@@ -1,0 +1,28 @@
+[package]
+name = "ash-cloud-server"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+ash-cloud-accounts.workspace = true
+ash-cloud-auth.workspace = true
+ash-cloud-files.workspace = true
+ash-cloud-protocol.workspace = true
+ash-cloud-share.workspace = true
+ash-cloud-sites.workspace = true
+ash-cloud-storage.workspace = true
+ash-cloud-sync.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+axum = { version = "0.8", features = ["multipart"] }
+axum-server = { version = "0.8", features = ["tls-rustls-no-provider"] }
+mime_guess = "2"
+percent-encoding = "2"
+rcgen = { version = "0.14", features = ["pem"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+time = "0.3"
+tower-http = { version = "0.6", features = ["timeout", "cors"] }

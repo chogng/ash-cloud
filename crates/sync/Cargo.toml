@@ -1,0 +1,16 @@
+[package]
+name = "ash-cloud-sync"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+ash-cloud-files.workspace = true
+ash-cloud-share.workspace = true
+ash-cloud-sites.workspace = true
+ash-cloud-storage.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio.workspace = true

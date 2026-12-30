@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Run the packaged CLI against disposable data on macOS, Linux or Windows."""
 import argparse
+import hashlib
+import hmac
 import json
+import re
 import os
 from pathlib import Path
 import secrets
@@ -9,6 +12,7 @@ import socket
 import ssl
 import subprocess
 import tempfile
+import urllib.error
 import urllib.request
 
 
@@ -43,12 +47,12 @@ def check_discovery(lan, port):
     raise RuntimeError("No matching discovery reply. Check UDP 48876 and multicast.")
 
 
-def smoke(exe, root, lan, discovery):
+def smoke(exe, root, lan, discovery, auto):
     data = root / "private data"
     port = free_port_pair()
     env = dict(os.environ, ASH_CLOUD_DATA=str(data))
     env.pop("ASH_CLOUD_LAN", None)
-    start = ["up"] + (["--lan", lan] if lan else [])
+    start = ["up"] if auto else ["up", "--lan", lan] if lan else ["up", "--local"]
 
     def cli(*command, fail=False):
         output = subprocess.run(
@@ -63,9 +67,26 @@ def smoke(exe, root, lan, discovery):
         with http.open(url, timeout=8) as response:
             return response.read()
 
+    def rejected(url, status=401, **kwargs):
+        try:
+            fetch(urllib.request.Request(url, **kwargs))
+        except urllib.error.HTTPError as err:
+            assert err.code == status
+        else:
+            raise AssertionError("Unexpected request acceptance")
+
+    def code(output):
+        return re.search(rb"Pairing code: ([A-Z0-9-]{23}) ", output)[1].replace(b"-", b"")
+
     cli("status", fail=True)
-    cli(*start)
+    cli("admin", "check", fail=True)
+    assert not (data / "cloud.sqlite3").exists()
+    startup = cli(*start)
     try:
+        if auto:
+            detected = re.search(rb"LAN +https://([0-9.]+):", startup)[1].decode()
+            assert not lan or lan == detected
+            lan = detected
         ca = data / "ash-cloud-ca.crt"
         original_ca = ca.read_bytes() if lan else None
         context = ssl.create_default_context(cafile=str(ca)) if lan else ssl.create_default_context()
@@ -78,6 +99,69 @@ def smoke(exe, root, lan, discovery):
         cli(*start, fail=True)
         token = cli("token").strip()
         assert len(token) == 64 and token not in cli("status")
+        local = f"http://127.0.0.1:{port}"
+        master = {"Authorization": "Bearer " + token.decode()}
+        status = json.loads(cli("admin", "status"))
+        assert status["schemaVersion"] == len(status["migrations"]) >= 4
+        assert all(m["appliedAt"] for m in status["migrations"])
+        assert json.loads(cli("admin", "devices")) == []
+        assert json.loads(fetch(urllib.request.Request(local + "/v1/info", headers=master)))["localAdmin"]
+        for endpoint in ("/v1/admin/devices", "/v1/admin/status"):
+            rejected(local + endpoint)
+            if lan:
+                rejected(origin + endpoint, 404, headers=master)
+        if lan:
+            assert b"Pairing code" not in cli("status") and b"Pairing code" not in (data / "service.log").read_bytes()
+            rejected(local + "/v1/pair/code", data=b"")
+            rejected(origin + "/v1/pair/code", 404, data=b"")
+            rejected(local + "/v1/pair", 404)
+            qr_output = cli("pair", "--qr")
+            assert "█" in qr_output.decode("utf-8") and "█" not in startup.decode("utf-8")
+            assert b"Pair a trusted device" not in (data / "service.log").read_bytes()
+            first, current = code(startup), code(qr_output)
+            assert first != current
+            challenge = json.loads(fetch(origin + "/v1/pair"))
+            with socket.create_connection((lan, port), timeout=5) as sock:
+                with context.wrap_socket(sock, server_hostname=lan) as tls:
+                    leaf = hashlib.sha256(tls.getpeercert(binary_form=True)).hexdigest()
+            message = "\n".join(["ash-cloud-pair-v1", origin, leaf, challenge["ca"]])
+            assert hmac.compare_digest(hmac.new(current, message.encode(), "sha256").hexdigest(), challenge["proof"])
+            assert challenge["ca"].encode() == original_ca
+            def redeem(value):
+                return dict(data=json.dumps({"code":value.decode()}).encode(), headers={"Content-Type":"application/json"})
+            rejected(origin + "/v1/pair", **redeem(first))
+            first_pair = json.loads(fetch(urllib.request.Request(origin + "/v1/pair", **redeem(current))))
+            device, device_id = first_pair["token"], first_pair["deviceId"]
+            assert re.fullmatch("[0-9a-f]{32}", device_id)
+            assert device.encode() != token and len(device) == 64
+            rejected(origin + "/v1/pair", **redeem(current))
+            rejected(origin + "/v1/pair")
+            auth = {"Authorization":"Bearer " + device}
+            rejected(local + "/v1/pair/code", data=b"", headers=auth)
+            info = urllib.request.Request(origin + "/v1/info", headers=auth)
+            assert json.loads(fetch(info))["origin"] == origin
+            assert not json.loads(fetch(urllib.request.Request(local + "/v1/info", headers=auth)))["localAdmin"]
+            devices = local + "/v1/admin/devices"
+            record = devices + "/" + device_id
+            rejected(devices, headers=auth)
+            rejected(local + "/v1/admin/status", headers=auth)
+            rejected(record, headers=auth, method="DELETE")
+            rejected(record, headers=auth, method="PATCH", data=b"{}")
+            item, = json.loads(cli("admin", "devices"))
+            assert set(item) == {"id", "label", "createdAt", "lastSeenAt"}
+            assert item["id"] == device_id and item["lastSeenAt"] >= item["createdAt"]
+            cli("admin", "rename", device_id, "  ", fail=True)
+            cli("admin", "rename", device_id, "A" * 65, fail=True)
+            cli("admin", "rename", device_id, "Laptop")
+            cli("admin", "revoke", device_id[:8], fail=True)
+            another = code(cli("pair"))
+            second = json.loads(fetch(urllib.request.Request(origin + "/v1/pair", **redeem(another))))
+            other_auth = {"Authorization": "Bearer " + second["token"]}
+            assert second["deviceId"] != device_id
+            print("Passed TLS proof, one-time pairing, rotation and credential isolation")
+        else:
+            assert b"Pairing code" not in startup
+            cli("pair", fail=True)
         dist = root / "test site"
         (dist / "assets").mkdir(parents=True)
         (dist / "index.html").write_bytes(b"<h1>Ash</h1>")
@@ -89,11 +173,47 @@ def smoke(exe, root, lan, discovery):
         assert b"hello" in fetch(link)
         file_url = json.loads(cli("upload", "file.txt", "--share"))["url"]
         assert fetch(file_url) == b"hello"
+        headers = auth if lan else master
+        sync_url = origin + "/v1/sync"
+        with http.open(urllib.request.Request(sync_url, headers=headers), timeout=8) as response:
+            revision = response.headers["ETag"]
+            catalog = json.load(response)
+        assert set(catalog) == {"shares", "sites", "files"}
+        for collection in catalog:
+            request = urllib.request.Request(origin + "/v1/" + collection, headers=headers)
+            assert catalog[collection] == json.loads(fetch(request))
+        assert catalog["sites"][0]["url"] == site["url"]
+        assert catalog["files"][0]["url"] == file_url
+        assert catalog["shares"][0]["url"] == link
+        conditional = {**headers, "If-None-Match": revision}
+        rejected(sync_url, 304, headers=conditional)
+        usage = json.loads(cli("admin", "status"))["usage"]
+        assert usage["sites"] == usage["files"] == 1
+        assert 0 < usage["storedShareBytes"] == usage["logicalShareBytes"] < usage["shareLimitBytes"]
+        assert usage["blobBytes"] == len(b"<h1>Ash</h1>console.log(1)hello")
         cli("down")
         cli("status", fail=True)
+        report = json.loads(cli("admin", "check"))
+        assert report["ok"] and not report["pending"]
+        assert report["schemaVersion"] == report["targetVersion"] == status["schemaVersion"]
+        assert report["verifiedShareBodies"] == 1 and report["verifiedBlobs"] == 3
         cli(*start)
         assert cli("token").strip() == token
         assert not lan or ca.read_bytes() == original_ca
+        rejected(sync_url, 304, headers=conditional)
+        if lan:
+            assert json.loads(fetch(info))["origin"] == origin
+            names = {r["id"]: r["label"] for r in json.loads(cli("admin", "devices"))}
+            assert names == {device_id: "Laptop", second["deviceId"]: ""}
+            cli("admin", "revoke", device_id)
+            rejected(record, 404, headers=master, method="DELETE")
+            rejected(origin + "/v1/info", headers=auth)
+            rejected(origin + "/v1/files", headers=auth)
+            rejected(sync_url, headers=conditional)
+            rejected(sync_url, 304, headers={**other_auth, "If-None-Match": revision})
+            assert json.loads(fetch(urllib.request.Request(origin + "/v1/info", headers=other_auth)))["origin"] == origin
+            assert json.loads(cli("admin", "status"))["usage"]["devices"] == 1
+            print("Passed local admin isolation, rename and single-device revocation")
         assert fetch(site["url"]) == b"<h1>Ash</h1>"
         assert fetch(file_url) == b"hello"
         assert b"hello" in fetch(link)
@@ -108,9 +228,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("executable", type=Path)
     parser.add_argument("--lan", help="Assigned private IPv4 for the optional TLS test")
+    parser.add_argument("--auto", action="store_true", help="Auto-select a LAN, optionally checking it against --lan")
     parser.add_argument("--discovery", action="store_true", help="Check multicast on an isolated host with UDP 48876 available")
     args = parser.parse_args()
-    if args.discovery and not args.lan:
-        parser.error("--discovery requires --lan")
+    if args.discovery and not (args.lan or args.auto):
+        parser.error("--discovery requires --lan or --auto")
     with tempfile.TemporaryDirectory(prefix="ash cloud ") as work:
-        smoke(args.executable.resolve(), Path(work), args.lan, args.discovery)
+        smoke(args.executable.resolve(), Path(work), args.lan, args.discovery, args.auto)

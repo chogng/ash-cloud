@@ -81,29 +81,139 @@ name = "ash-cloud"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "ash-cloud-protocol",
+ "ash-cloud-server",
+ "ash-cloud-storage",
+ "clap",
+ "if-addrs",
+ "qrcode",
+ "reqwest",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "ash-cloud-accounts"
+version = "0.1.0"
+dependencies = [
+ "ash-cloud-auth",
+ "ash-cloud-storage",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "ash-cloud-auth"
+version = "0.1.0"
+dependencies = [
+ "ash-cloud-protocol",
+ "hex",
+ "hmac",
+ "rand 0.9.5",
+ "sha2",
+ "subtle",
+ "thiserror",
+]
+
+[[package]]
+name = "ash-cloud-files"
+version = "0.1.0"
+dependencies = [
+ "ash-cloud-protocol",
+ "ash-cloud-storage",
+ "bytes",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "ash-cloud-protocol"
+version = "0.1.0"
+
+[[package]]
+name = "ash-cloud-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ash-cloud-accounts",
+ "ash-cloud-auth",
+ "ash-cloud-files",
+ "ash-cloud-protocol",
+ "ash-cloud-share",
+ "ash-cloud-sites",
+ "ash-cloud-storage",
+ "ash-cloud-sync",
  "axum",
  "axum-server",
- "clap",
- "hex",
  "mime_guess",
  "percent-encoding",
- "pulldown-cmark",
- "rand 0.9.5",
  "rcgen",
- "regex",
- "reqwest",
- "rusqlite",
  "rustls",
  "serde",
  "serde_json",
- "sha2",
- "subtle",
- "tempfile",
  "time",
  "tokio",
  "tower-http",
- "url",
  "uuid",
+]
+
+[[package]]
+name = "ash-cloud-share"
+version = "0.1.0"
+dependencies = [
+ "ash-cloud-protocol",
+ "ash-cloud-storage",
+ "pulldown-cmark",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "ash-cloud-sites"
+version = "0.1.0"
+dependencies = [
+ "ash-cloud-protocol",
+ "ash-cloud-storage",
+ "bytes",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "ash-cloud-storage"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hex",
+ "rusqlite",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "ash-cloud-sync"
+version = "0.1.0"
+dependencies = [
+ "ash-cloud-files",
+ "ash-cloud-share",
+ "ash-cloud-sites",
+ "ash-cloud-storage",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -460,6 +570,7 @@ checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
 dependencies = [
  "block-buffer",
  "crypto-common",
+ "subtle",
 ]
 
 [[package]]
@@ -718,6 +829,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
+name = "hmac"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
+dependencies = [
+ "digest",
+]
+
+[[package]]
 name = "http"
 version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -927,6 +1047,16 @@ checksum = "cb68373c0d6620ef8105e855e7745e18b0d00d3bdb07fb532e434244cdb9a714"
 dependencies = [
  "icu_normalizer",
  "icu_properties",
+]
+
+[[package]]
+name = "if-addrs"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0a05c691e1fae256cf7013d99dad472dc52d5543322761f83ec8d47eab40d2b"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1237,6 +1367,12 @@ name = "pulldown-cmark-escape"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "007d8adb5ddab6f8e3f491ac63566a7d5002cc7ed73901f72057943fa71ae1ae"
+
+[[package]]
+name = "qrcode"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
 
 [[package]]
 name = "quinn"
