@@ -73,10 +73,9 @@ impl Tx<'_> {
 impl Db {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
         let mut conn = Connection::open(path)?;
-        conn.execute_batch(
-            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA secure_delete=ON;",
-        )?;
+        conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;")?;
         migrations::apply(&mut conn)?;
+        conn.execute_batch("PRAGMA journal_mode=WAL;")?;
         Ok(Self(Arc::new(Mutex::new(conn))))
     }
 

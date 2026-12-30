@@ -25,6 +25,9 @@ pub fn check(path: &Path) -> Result<Check> {
         "Dangling storage reference"
     );
     for table in [
+        "devices",
+        "blobs",
+        "share_bodies",
         "files",
         "sites",
         "releases",
@@ -37,21 +40,8 @@ pub fn check(path: &Path) -> Result<Check> {
             "Required table missing: {table}"
         );
     }
-    if version == 2 {
-        ensure!(
-            tx.table_exists(None, "paired_devices")?,
-            "Missing paired devices"
-        );
-    }
-    if version >= 3 {
-        ensure!(tx.table_exists(None, "devices")?, "Missing devices");
-    }
-    let share_bodies = if version < 4 {
-        verify_legacy_snapshots(&tx)?
-    } else {
-        verify_hashes(&tx, "SELECT version,bytes FROM share_bodies")
-            .context("Share body integrity check failed")?
-    };
+    let share_bodies = verify_hashes(&tx, "SELECT version,bytes FROM share_bodies")
+        .context("Share body integrity check failed")?;
     let blobs = verify_hashes(&tx, "SELECT hash,bytes FROM blobs")
         .context("File or site integrity check failed")?;
     tx.commit()?;
@@ -61,14 +51,6 @@ pub fn check(path: &Path) -> Result<Check> {
         share_bodies,
         blobs,
     })
-}
-
-pub(super) fn verify_legacy_snapshots(conn: &Connection) -> Result<u64> {
-    verify_hashes(
-        conn,
-        "SELECT version,content FROM shares WHERE content IS NOT NULL OR version IS NOT NULL",
-    )
-    .context("Snapshot integrity check failed, original shares preserved")
 }
 
 // Borrow just the current SQLite row, including for large deployments.

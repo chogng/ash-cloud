@@ -8,7 +8,7 @@ End users need one executable on the host. Extract the matching archive, run `./
 
 Run `python3 deploy/package.py` after building all targets. Select one with `--platform linux-arm64`, `--platform linux-x64`, `--platform macos-universal` or `--platform windows-x64`. Pass `--windows-toolchain msvc` for native MSVC output. The macOS universal archive requires both architectures, `lipo` and `codesign`.
 
-The packager stages the executable and documentation in a fresh directory, writes archives and `SHA256SUMS` to `target/dist/`, and never copies an installation's private directory. Existing `scripts/build-target.sh` and `scripts/package.py` calls forward here.
+The packager stages the executable and documentation in a fresh directory, writes archives and `SHA256SUMS` to `target/dist/`, and never copies an installation's private directory.
 
 ## Verification
 

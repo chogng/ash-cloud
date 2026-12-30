@@ -37,7 +37,7 @@ Open **Settings → Ash Cloud** in Ash Desktop on the same LAN. Select **Pair wi
 - `status` shows the console, LAN address and data directory. `down` requests a clean shutdown through that directory. These commands leave system startup settings and firewall rules unchanged.
 - `start` runs in the foreground. Use `start --lan 192.168.1.10` in an OS service manager if the host must restart unattended. Use the same account and data directory. Run one instance per data directory.
 - To choose a specific interface, use `up --lan 192.168.1.10`. Use `up --local` or `start` for loopback only. The `ASH_CLOUD_LAN` environment variable also selects an address. To change the port, pass `--port 8976` on startup and on local upload, share and publish commands. The following port is reserved for private chat links.
-- Default data lives under `~/.local/share/ash-cloud` on Unix (`$XDG_DATA_HOME/ash-cloud` if set) and `%LOCALAPPDATA%\Ash Cloud` on Windows. Use `--data-dir` or `ASH_CLOUD_DATA` to override it for every command. Keep this directory private, outside any published content. **When upgrading a standalone install that previously used `./data`, pass its original absolute path explicitly.**
+- Default data lives under `~/.local/share/ash-cloud` on Unix (`$XDG_DATA_HOME/ash-cloud` if set) and `%LOCALAPPDATA%\Ash Cloud` on Windows. Use `--data-dir` or `ASH_CLOUD_DATA` to override it for every command. Keep this directory private, outside any published content.
 - Open [the local console](http://127.0.0.1:8876/) on the host and enter the output of `token`. The tab keeps it in session storage. Sign out on shared computers. The address in the header opens connection details.
 
 ## Connect another device
@@ -148,7 +148,9 @@ All management calls for Sites, Files, `GET /v1/info`, `GET /v1/sync` and `GET /
 
 Stop the process before copying the **whole data directory** to protected storage. SQLite contains the files, site bytes, versions, share content and metadata. Keep its WAL and sidecar files with it. The directory also contains the private CA key and admin token. To restore, stop the service, restore the directory with owner-only access, and start with the same address and ports. Do not start multiple processes on the same directory. Deleting `admin.token` while stopped causes the next start to generate a new key and invalidate all paired device credentials.
 
-To upgrade, run `down`, back up the data directory, run the new executable's `admin check` on the old directory, then run `up` with the same data directory and address. This version migrates SQLite to schema v4 in one transaction. Keep free space for the temporary copy of Share bodies and the SQLite write-ahead log. A failure during migration rolls back the schema changes. Check `service.log` before retrying. Older binaries need the pre-upgrade backup. If the old checkout used the Mac launchctl wrapper, use its original `down` command first. A fresh server certificate is issued at each LAN start using the persistent local CA. Restart at least annually to renew it.
+Fresh installations start at schema v1. Databases created before this baseline are incompatible. Keep their directories intact and select a fresh directory with `--data-dir` or `ASH_CLOUD_DATA`. Use that directory for all subsequent commands. Each fresh installation has its own CA and credentials.
+
+A fresh server certificate is issued at each LAN start using the persistent local CA. Restart at least annually to renew it.
 
 ## Build from source
 

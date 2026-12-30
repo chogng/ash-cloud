@@ -62,18 +62,13 @@ This first sync API covers one installation's catalog. It does not replicate bod
 
 ## Schema changes
 
-| Version | Change |
-| --- | --- |
-| 1 | Files, sites, releases, assets, ports and inline snapshots |
-| 2 | Paired device verifiers |
-| 3 | Public device IDs, labels and last access times, preserving existing verifiers |
-| 4 | Deduplicated Share bodies, foreign keys, expiry indexes and collection triggers |
+Schema v1 starts with `migrations/001_initial.sql`. It creates the migration ledger, device registry, file and site storage, release history, share metadata, deduplicated bodies, indexes and cleanup triggers. Only an empty database can start without a ledger.
 
-1. Append `NNN_name.sql` to `migrations/`. Register the step in `crates/storage/src/migrations.rs`. Keep published SQL immutable. Register a preflight function when old data must satisfy an additional invariant.
+1. Append `NNN_name.sql` to `migrations/`. Register the step in `crates/storage/src/migrations.rs`. Keep published SQL immutable.
 2. Before upgrading, stop the service and back up the entire private directory. Run the new binary's `admin check` against that directory. It reads one SQLite snapshot, checks history, SQLite integrity, foreign keys and content digests, and lists pending steps. It does not execute pending SQL.
-3. Startup validates `PRAGMA user_version` and the migration ledger before opening listeners. Legacy versions 1 and 2 receive baseline entries with unknown application times. The ledger records version, name, SQL checksum and application time. Checksums normalize CRLF to LF.
+3. Startup validates `PRAGMA user_version` and the migration ledger before opening listeners. The ledger records version, name, SQL checksum and application time. Checksums normalize CRLF to LF.
 4. Pending steps, foreign key validation, ledger and schema version commit in one immediate transaction. A newer schema, missing history, checksum mismatch or failed step stops startup. A failed transaction preserves the previous schema. Restore the full pre-upgrade backup before downgrading.
-5. Test fresh, legacy, repeated and failed migrations. `cargo test --locked --workspace` exercises the storage crate and server together. The native smoke suite also covers two devices, restart, revocation and offline diagnostics.
+5. Test fresh, repeated and failed migrations. `cargo test --locked --workspace` exercises the storage crate and server together. The native smoke suite also covers two devices, restart, revocation and offline diagnostics.
 
 ## Extension points
 

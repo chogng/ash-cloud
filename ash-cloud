@@ -8,8 +8,4 @@ if [[ "${1:-}" == build || ! -x "$bin" ]]; then
     (cd "$root" && cargo build --locked --release)
     if [[ "${1:-}" == build ]]; then exit 0; fi
 fi
-# Keep the old positional IP shortcut for checkouts.
-if [[ "${1:-}" == up && $# == 2 && $2 != -* ]]; then
-    set -- up --lan "$2"
-fi
 exec "$bin" "$@"

@@ -102,7 +102,8 @@ def smoke(exe, root, lan, discovery, auto):
         local = f"http://127.0.0.1:{port}"
         master = {"Authorization": "Bearer " + token.decode()}
         status = json.loads(cli("admin", "status"))
-        assert status["schemaVersion"] == len(status["migrations"]) >= 4
+        assert status["schemaVersion"] == len(status["migrations"]) == 1
+        assert status["migrations"][0]["name"] == "001_initial"
         assert all(m["appliedAt"] for m in status["migrations"])
         assert json.loads(cli("admin", "devices")) == []
         assert json.loads(fetch(urllib.request.Request(local + "/v1/info", headers=master)))["localAdmin"]

@@ -51,12 +51,12 @@ export function deviceRow(device) {
 function history(status) {
   modal(
     '数据库迁移记录',
-    '<small>旧版数据库没有记录迁移时间。升级前请先停服并备份整个数据目录。</small>',
+    '<small>升级前请先停服并备份整个数据目录。</small>',
     '',
     null,
   );
   for (const step of status.migrations) {
-    const when = step.appliedAt ? new Date(step.appliedAt).toLocaleString('zh-CN') : '旧版已应用';
+    const when = new Date(step.appliedAt).toLocaleString('zh-CN');
     entry(step.name, el('small', when));
   }
 }
