@@ -83,6 +83,9 @@ pub async fn start(dir: &Path, lan: Option<Ipv4Addr>, port: u16) -> Result<()> {
         sites: Mutex::default(),
     };
     let app = App {
+        maintenance: Arc::new(crate::admin::maintenance::Maintenance::new(
+            dir.canonicalize()?,
+        )),
         network: Arc::new(network),
         accounts: Accounts::new(db.clone(), keys),
         db,
@@ -131,6 +134,7 @@ pub async fn start(dir: &Path, lan: Option<Ipv4Addr>, port: u16) -> Result<()> {
         })
     });
     let running = instance::Running::register(dir, port, lan)?;
+    let backups = crate::backup::schedule(dir);
     let stopping = running.wait_for_stop();
     let signal = shutdown_signal();
     tokio::pin!(stopping, signal);
@@ -142,6 +146,9 @@ pub async fn start(dir: &Path, lan: Option<Ipv4Addr>, port: u16) -> Result<()> {
             Some(status)=servers.join_next()=> {status??; anyhow::bail!("Listener stopped unexpectedly")},
             _=cleanup.tick()=>{if app.db.clean().await.is_err(){eprintln!("Automatic cleanup failed")}}
         }
+    }
+    if let Some(task) = backups {
+        task.abort();
     }
     if let Some(task) = discovery {
         task.abort();

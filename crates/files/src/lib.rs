@@ -61,7 +61,15 @@ pub async fn upload(db: &Db, name: Filename, bytes: Bytes) -> Result<File, Error
 
 /// Apply expiry on reads even if the periodic cleanup has not yet run.
 pub fn catalog(tx: &Tx<'_>, time: i64) -> storage::Result<Vec<File>> {
-    let mut files = tx.files()?;
+    selected(tx, time, storage::Selection::All)
+}
+
+pub fn selected(
+    tx: &Tx<'_>,
+    time: i64,
+    selection: storage::Selection<'_>,
+) -> storage::Result<Vec<File>> {
+    let mut files = tx.select_files(selection)?;
     for f in &mut files {
         if f.expires.is_some_and(|t| t <= time) {
             f.link = None;

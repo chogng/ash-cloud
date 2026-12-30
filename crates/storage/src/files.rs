@@ -13,21 +13,32 @@ pub struct File {
 
 impl Tx<'_> {
     pub fn add_file(&self, id: &str, name: &str, data: &[u8], created: i64) -> Result<String> {
-        let (hash, _) = self.put_blob(data)?;
-        self.conn.execute(
-            "INSERT INTO files(id,name,hash,created) VALUES(?1,?2,?3,?4)",
-            params![id, name, hash, created],
-        )?;
-        Ok(hash)
+        self.write_payload(data.len(), || {
+            let (hash, _) = self.put_blob(data)?;
+            self.conn.execute(
+                "INSERT INTO files(id,name,hash,created) VALUES(?1,?2,?3,?4)",
+                params![id, name, hash, created],
+            )?;
+            self.audit("file.upload", Some(id), None)?;
+            Ok(hash)
+        })
     }
 
     pub fn files(&self) -> Result<Vec<File>> {
-        let mut stmt = self.conn.prepare(
+        self.select_files(crate::Selection::All)
+    }
+
+    pub fn select_files(&self, selection: crate::Selection<'_>) -> Result<Vec<File>> {
+        let (sql, args) = selection.query(
             "SELECT id,name,length(bytes),created,link,expires,hash
-             FROM files JOIN blobs USING(hash) ORDER BY created DESC",
-        )?;
+             FROM files JOIN blobs USING(hash) WHERE 1",
+            "id",
+            "created DESC,id",
+            vec![],
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
         Ok(stmt
-            .query_map([], |r| {
+            .query_map(rusqlite::params_from_iter(args), |r| {
                 Ok(File {
                     id: r.get(0)?,
                     name: r.get(1)?,
@@ -62,15 +73,29 @@ impl Tx<'_> {
         require_changed(self.conn.execute(
             "UPDATE files SET link=?1,expires=?2 WHERE id=?3",
             params![key, expires, id],
-        )?)
+        )?)?;
+        self.audit(
+            if key.is_some() {
+                "file.link"
+            } else {
+                "file.unlink"
+            },
+            Some(id),
+            None,
+        )
     }
 
     pub fn delete_file(&self, id: &str) -> Result<()> {
         require_changed(self.conn.execute("DELETE FROM files WHERE id=?1", [id])?)?;
-        self.collect_blobs()
+        self.audit("file.delete", Some(id), None)
     }
 
     pub(super) fn expire_file_links(&self, time: i64) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO audit_logs(created,actor,action,target)
+             SELECT ?1,'system','file.expire',id FROM files WHERE expires<=?1",
+            [time],
+        )?;
         self.conn.execute(
             "UPDATE files SET link=NULL,expires=NULL WHERE expires<=?1",
             [time],

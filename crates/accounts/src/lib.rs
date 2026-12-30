@@ -1,7 +1,7 @@
 //! Single-owner installation. Pairing grants content access, never device management.
 use ash_cloud_auth::{Credentials, Pairing, PairingError, new_token, valid_token};
 pub use ash_cloud_storage::devices::Device;
-use ash_cloud_storage::{self as storage, Db, now};
+use ash_cloud_storage::{self as storage, Actor, Db, now};
 
 #[derive(Clone)]
 pub struct Accounts {
@@ -27,7 +27,10 @@ pub struct Grant {
 
 impl Accounts {
     pub fn new(db: Db, keys: Credentials) -> Self {
-        Self { db, keys }
+        Self {
+            db: db.as_actor(Actor::Master),
+            keys,
+        }
     }
 
     pub fn is_master(&self, token: &str) -> bool {
@@ -35,16 +38,22 @@ impl Accounts {
     }
 
     pub async fn authorize(&self, token: &str) -> storage::Result<bool> {
+        Ok(self.identify(token).await?.is_some())
+    }
+
+    pub async fn identify(&self, token: &str) -> storage::Result<Option<Actor>> {
         if !valid_token(token) {
-            return Ok(false);
+            return Ok(None);
         }
         if self.is_master(token) {
-            return Ok(true);
+            return Ok(Some(Actor::Master));
         }
         let verifier = self.keys.verifier(token);
-        self.db
+        let device = self
+            .db
             .run(move |tx| tx.device_authorized(&verifier, now()))
-            .await
+            .await?;
+        Ok(device.map(Actor::Device))
     }
 
     pub async fn pair(&self, pairing: &Pairing, code: &str) -> Result<Grant, Error> {
@@ -103,7 +112,42 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(accounts.devices().await.unwrap()[0].label, "Work");
-        accounts.revoke(grant.id).await.unwrap();
+        let actor = accounts.identify(&grant.token).await.unwrap().unwrap();
+        assert_eq!(actor, Actor::Device(grant.id.clone()));
+        accounts
+            .db
+            .as_actor(actor)
+            .run(|tx| tx.add_file("doc", "hidden", b"body", 1))
+            .await
+            .unwrap();
+        accounts.revoke(grant.id.clone()).await.unwrap();
+        accounts
+            .db
+            .run(move |tx| {
+                tx.pair_device("unrelated", 2)?;
+                let audit = tx.audit_entries(None, Some(&grant.id), 10)?;
+                assert_eq!(
+                    audit
+                        .iter()
+                        .map(|e| (e.action.as_str(), e.actor.as_str()))
+                        .collect::<Vec<_>>(),
+                    [
+                        ("device.revoke", "master"),
+                        ("file.upload", "device"),
+                        ("device.rename", "master"),
+                        ("device.pair", "pairing")
+                    ]
+                );
+                assert_eq!(audit[1].device_id.as_ref(), Some(&grant.id));
+                assert_eq!(audit[1].target.as_deref(), Some("doc"));
+                assert_eq!(
+                    tx.audit_entries(Some(audit[1].id), Some(&grant.id), 1)?[0].action,
+                    "device.rename"
+                );
+                Ok(())
+            })
+            .await
+            .unwrap();
         assert!(!accounts.authorize(&grant.token).await.unwrap());
     }
 }

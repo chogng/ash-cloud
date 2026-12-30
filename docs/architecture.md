@@ -1,6 +1,6 @@
 # Ash Cloud architecture
 
-Each host runs a single executable. The CLI starts the server, talks to its loopback API and can check the database while the service is stopped. No JavaScript runtime, external database or third-party account is required on the server.
+Each host runs a single executable. The CLI starts the server, talks to its loopback API and manages local backups, verification and offline compaction. No JavaScript runtime, external database or third-party account is required on the server.
 
 ## Workspace
 
@@ -15,14 +15,14 @@ The root `ash-cloud` package is the only executable. The nine libraries are Carg
 | `crates/share` | protocol, storage | Snapshot validation, ownership, retry windows, versions, expiry, quota and page rendering |
 | `crates/files` | protocol, storage | Private uploads, file names, link rotation, expiry and downloads |
 | `crates/sites` | protocol, storage | Static manifests, revisions, rollback, port reservation and asset lookup |
-| `crates/sync` | files, share, sites, storage | Consistent catalog reads and revisions for conditional pulls |
+| `crates/sync` | files, share, sites, storage | Full reads, conditional requests, paginated bootstrap and incremental catalog pulls |
 | `crates/server` | All eight libraries above | Axum adapters, permission checks, console assets, TLS, LAN discovery, startup and shutdown |
 
-`src/cli/` owns process control, interface selection, QR display and management commands. It calls the server and protocol libraries, and uses storage directly only for `admin check`. The server's `src/http/` maps transport types to domain operations. Its `src/admin/` wires the management routes and fixed console asset list. `src/runtime/` owns listeners, certificates and the instance lock. `sites::Host` lets the server provide TLS and listener handles without a reverse dependency on the server.
+`src/cli/` owns process control, interface selection, QR display and management commands. It calls the server and protocol libraries, and calls storage directly for `admin check`. The server backup module coordinates SQLite snapshots and installation credentials. The server's `src/http/` maps transport types to domain operations. Its `src/admin/` wires the management routes and fixed console asset list. `src/runtime/` owns listeners, certificates and the instance lock. `sites::Host` lets the server provide TLS and listener handles without a reverse dependency on the server.
 
 | Root directory | Use |
 | --- | --- |
-| `admin/` | Browser console, HTML, CSS and ES modules embedded with `include_str!` |
+| `admin/` | React and TypeScript console. HTML, CSS and the compiled ES module are embedded with `include_str!` |
 | `migrations/` | Ordered SQL scripts embedded in the storage crate |
 | `deploy/` | Release targets, cross-compilation helpers and packaging |
 | `tests/` and `scripts/` | Process integration, compatibility and deployment tests |
@@ -52,17 +52,39 @@ A share write goes from `server/src/http/share.rs` through `share/src/snapshot.r
 
 Sites and Files share a separate `blobs` table. A site upload cannot infer the existence of private chat content from the amount of new data stored. A blob stays live as long as a file or any retained release refers to it. Admin usage reports body bytes, excluding SQLite page overhead, metadata, free pages and the write-ahead log.
 
+Each share carries a numeric revision and update timestamp. For the first revision, including migrated links, the public validator equals the original body digest. Subsequent validators combine the digest with the revision in a 64-character token. Both TTL changes and body replacements advance the revision. Retries compare the stored digest and reader separately. Catalog and management responses project the same validator.
+
+Schema v3 stores global byte counters and one installation policy. Triggers update physical bytes on insertion and collection, and update per-link bytes before an old body can be removed. Live totals subtract indexed expired links before scheduled cleanup. Each upload checks available disk space, stages changes in a savepoint, and compares final deduplicated usage against the configured limit. A rejected operation rolls back pruning and associated accounting.
+
+Sites store a high-water mark for version allocation. Release summaries are computed on publish and backfilled during upgrade. Catalog reads join sites to release summaries in one query. Deletion triggers on files and assets check only the released hash against both reference indexes. Automatic retention ranks versions per site and protects the active and newest versions.
+
+The SQLite backup API reads a pinned snapshot through a separate connection. The installation backup stages a standalone database and stable credentials in a sibling directory, verifies the manifest and content, then renames it into place. Restore only copies known files to a new installation. The optional scheduler uses the same path and rotates only managed snapshots. Vacuum acquires the service directory lock.
+
+## Console
+
+The console uses hash navigation, an in-memory catalog and optional tab session storage for the bearer. Local-only pages are hidden when `/v1/info` reports no local admin access. The server independently enforces listener and credential checks. Web pairing uses the same in-memory invitation as the CLI and renders its QR locally. No request or asset depends on a CDN.
+
+The local maintenance endpoint runs checks and snapshot jobs on blocking workers. It accepts UUIDs for existing web snapshots and allocates new destination names on the server. It rejects symlink directories and keeps the live installation untouched during restore. A process-local job status survives browser navigation. The CLI and web share snapshot verification, file allowlists and staging.
+
+## Operation history
+
+A request-scoped `Db` carries the authenticated actor into a transaction. A paired bearer resolves to its public device ID. A share owner, master, pairing and the system each have distinct categories. Each successful mutation writes a structured audit row in the same transaction. Savepoint or transaction rollback removes its rows. Expiration and automatic release pruning use the system actor. Device revocation retains the public ID in prior entries.
+
+Only the loopback master can query `/v1/admin/audit`. Pages walk descending IDs using an exclusive upper bound, with optional device and millisecond time filters. The database keeps 10,000 rows. There are no free-form request fields, private share IDs, credentials or URLs. Audit records are local operational history and follow database restores.
+
 ## Catalog synchronization
 
-The console pulls `GET /v1/sync` with its content credential. The sync crate reads public share summaries, sites with deployment histories, and the authorized file list in one transaction at one time. Link expiry is applied before serialization. The server reuses each individual list endpoint's representation. This keeps URLs, hashes and timestamps identical for existing clients.
+The original `GET /v1/sync` builds a full catalog in a single transaction. A strong ETag covers its serialized representation, including origins. A matching `If-None-Match` yields 304. Both paths expose an equivalent `X-Ash-Sync-Cursor`. The server authorizes the caller before checking either a tag or a cursor. Each page shares its metadata representation with the individual lists. Private chats, device records and credentials stay outside the catalog. Live file URLs remain sensitive.
 
-The response includes a strong `ETag` over the serialized representation. The console keeps the snapshot and its tag together in memory and discards them at logout. Each later request reauthorizes the caller before checking `If-None-Match`. A matching tag returns 304 with no body. A change returns a complete replacement catalog. Private chat records, device records, owners and readers stay outside the catalog. Live file download URLs are sensitive and require the normal management credential to list.
+Schema v5 stores a bounded sequence of changed public keys. Triggers on shares, sites, release removal and files commit with their source mutations. A sync transaction first materializes any due public expirations so an idle client also learns about time-based changes. Each page reads its head and resolves keys to current metadata or deletions within that transaction. Duplicate keys can coalesce, and a key can recur across pages. Clients replace records by key.
 
-This first sync API covers one installation's catalog. It does not replicate bodies between servers, merge offline writes or create a new database schema. Existing mutation endpoints retain their version checks.
+Bootstrap starts at the current sequence and walks ordered primary keys across shares, sites and files. Each continuation carries that original sequence and the last key. After the walk, clients replay changes since that sequence, including inserts and deletes behind the scan position. Subsequent pulls read at most 200 journal rows at a time. A cursor tag binds a position's random marker, origin and continuation. Divergent restores cannot silently reuse the same sequence. The journal keeps the last 50,000 changes plus one preceding cursor position. A missing position or mismatched tag returns 410. The integrity checker also verifies sequence continuity.
+
+The console stages pages in memory and replaces its catalog and cursor together when caught up. It retries an expired cursor once from an empty cache, clears state on logout, searches all cached rows and renders 25 at a time. Device management is separate from content sync. Existing mutation endpoints retain their concurrency checks.
 
 ## Schema changes
 
-Schema v1 starts with `migrations/001_initial.sql`. It creates the migration ledger, device registry, file and site storage, release history, share metadata, deduplicated bodies, indexes and cleanup triggers. Only an empty database can start without a ledger.
+Schema v1 starts with `migrations/001_initial.sql`. It creates the migration ledger, device registry, file and site storage, release history, share metadata, deduplicated bodies, indexes and cleanup triggers. Only an empty database can start without a ledger. Step 002 rebuilds metadata with stronger constraints and adds share revisions. Step 003 backfills release statistics, storage counters, policies and targeted cleanup. Step 004 adds operation history and step 005 starts a new change journal. Existing rows enter the first catalog pull without fabricated history. The checker reconstructs the expected schema from the applied steps in memory, so it can validate earlier versions without upgrading them.
 
 1. Append `NNN_name.sql` to `migrations/`. Register the step in `crates/storage/src/migrations.rs`. Keep published SQL immutable.
 2. Before upgrading, stop the service and back up the entire private directory. Run the new binary's `admin check` against that directory. It reads one SQLite snapshot, checks history, SQLite integrity, foreign keys and content digests, and lists pending steps. It does not execute pending SQL.

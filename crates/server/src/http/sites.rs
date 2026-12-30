@@ -1,7 +1,7 @@
 use crate::{ApiError, App, Db, Result, http::common_headers, runtime};
 use ash_cloud_sites::{self as sites, Deployment, Error, Host, Site};
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Multipart, Path, Query, State},
     http::{HeaderMap, StatusCode, Uri, header},
     middleware,
@@ -39,6 +39,10 @@ pub(crate) fn routes() -> Router<App> {
             "/v1/sites/{name}",
             get(versions).put(publish).delete(remove),
         )
+        .route(
+            "/v1/sites/{name}/versions/{version}",
+            axum::routing::delete(delete_release),
+        )
         .route("/v1/sites/{name}/rollback/{version}", post(rollback))
         .route("/v1/sites/{name}/unpublish", post(unpublish))
 }
@@ -51,6 +55,7 @@ struct Options {
 
 async fn publish(
     State(app): State<App>,
+    Extension(db): Extension<crate::Db>,
     Path(name): Path<String>,
     Query(options): Query<Options>,
     headers: HeaderMap,
@@ -64,7 +69,7 @@ async fn publish(
     let expected = headers
         .get(header::IF_MATCH)
         .map(|v| v.to_str().unwrap_or_default().to_owned());
-    let result = bundle.publish(&app.db, app.clone(), expected).await?;
+    let result = bundle.publish(&db, app.clone(), expected).await?;
     Ok((
         StatusCode::CREATED,
         Json(json!({
@@ -82,8 +87,12 @@ pub(super) fn describe(app: &App, site: Site) -> Value {
         "modifiedAt":site.modified,"versions":releases})
 }
 
-async fn list(State(app): State<App>) -> Result<Json<Vec<Value>>> {
-    let sites = sites::list(&app.db).await?;
+async fn list(
+    State(app): State<App>,
+    axum::extract::Query(page): axum::extract::Query<crate::http::ListQuery>,
+) -> Result<Json<Vec<Value>>> {
+    let selection = page.selection()?;
+    let sites = app.db.run(move |tx| tx.select_sites(selection)).await?;
     Ok(Json(
         sites.into_iter().map(|site| describe(&app, site)).collect(),
     ))
@@ -94,19 +103,35 @@ async fn versions(State(app): State<App>, Path(name): Path<String>) -> Result<Js
 }
 async fn rollback(
     State(app): State<App>,
+    Extension(db): Extension<crate::Db>,
     Path((name, version)): Path<(String, i64)>,
 ) -> Result<Json<Value>> {
-    let site = sites::rollback(&app.db, app.clone(), name, version).await?;
+    let site = sites::rollback(&db, app.clone(), name, version).await?;
     Ok(Json(describe(&app, site)))
 }
 
-async fn unpublish(State(app): State<App>, Path(name): Path<String>) -> Result<StatusCode> {
-    sites::unpublish(&app.db, name).await?;
+async fn delete_release(
+    Extension(db): Extension<crate::Db>,
+    Path((name, version)): Path<(String, i64)>,
+) -> Result<StatusCode> {
+    sites::delete_release(&db, name, version).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn remove(State(app): State<App>, Path(name): Path<String>) -> Result<StatusCode> {
-    sites::remove(&app.db, app.clone(), name).await?;
+async fn unpublish(
+    Extension(db): Extension<crate::Db>,
+    Path(name): Path<String>,
+) -> Result<StatusCode> {
+    sites::unpublish(&db, name).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remove(
+    State(app): State<App>,
+    Extension(db): Extension<crate::Db>,
+    Path(name): Path<String>,
+) -> Result<StatusCode> {
+    sites::remove(&db, app.clone(), name).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

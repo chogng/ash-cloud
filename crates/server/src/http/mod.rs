@@ -48,3 +48,29 @@ pub(crate) fn router(app: App, private: bool, loopback: bool) -> Router {
         ))
         .layer(middleware::from_fn(common_headers))
 }
+
+#[derive(serde::Deserialize)]
+pub(crate) struct ListQuery {
+    limit: Option<u32>,
+    offset: Option<u32>,
+}
+
+pub(crate) fn page_limit(value: Option<u32>) -> Result<u32> {
+    let limit = value.unwrap_or(100);
+    if !(1..=ash_cloud_sync::MAX_PAGE_SIZE).contains(&limit) {
+        return Err(ApiError::bad("Limit must be 1 to 200"));
+    }
+    Ok(limit)
+}
+
+impl ListQuery {
+    pub(crate) fn selection(self) -> Result<crate::storage::Selection<'static>> {
+        if self.limit.is_none() && self.offset.is_none() {
+            return Ok(crate::storage::Selection::All);
+        }
+        Ok(crate::storage::Selection::Page {
+            limit: page_limit(self.limit)?,
+            offset: self.offset.unwrap_or(0),
+        })
+    }
+}

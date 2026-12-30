@@ -11,14 +11,4 @@ impl Tx<'_> {
         )?;
         Ok((hash, inserted * data.len()))
     }
-
-    pub(super) fn collect_blobs(&self) -> Result<()> {
-        self.conn.execute(
-            "DELETE FROM blobs
-             WHERE NOT EXISTS (SELECT 1 FROM files WHERE files.hash=blobs.hash)
-             AND NOT EXISTS (SELECT 1 FROM assets WHERE assets.hash=blobs.hash)",
-            [],
-        )?;
-        Ok(())
-    }
 }

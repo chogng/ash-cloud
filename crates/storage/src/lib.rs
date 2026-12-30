@@ -1,5 +1,9 @@
 //! Storage boundary. No HTTP types, network addresses, bearer secrets or UI state.
+pub mod audit;
+pub mod backup;
 mod blobs;
+pub mod catalog;
+pub use catalog::Selection;
 mod check;
 pub mod devices;
 pub mod files;
@@ -9,14 +13,15 @@ pub mod shares;
 pub mod sites;
 
 pub use check::{Check, check};
-pub use maintenance::Usage;
+pub use maintenance::{Policy, Usage};
 pub const DATABASE_FILE: &str = "cloud.sqlite3";
+pub use audit::Actor;
 pub use migrations::{Migration, SCHEMA_VERSION};
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 use std::{
     cell::RefCell,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -34,6 +39,12 @@ pub fn digest(data: impl AsRef<[u8]>) -> String {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("Storage quota or disk reserve reached")]
+    Full,
+    #[error("Cannot read available disk space: {0}")]
+    Disk(#[source] std::io::Error),
+    #[error("Cannot delete the active release")]
+    ActiveRelease,
     #[error("Record not found")]
     Missing,
     #[error("Storage worker unavailable")]
@@ -44,6 +55,9 @@ pub enum Error {
 
 impl From<rusqlite::Error> for Error {
     fn from(err: rusqlite::Error) -> Self {
+        if err.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) {
+            return Self::Full;
+        }
         match err {
             rusqlite::Error::QueryReturnedNoRows => Self::Missing,
             _ => Self::Sql(err),
@@ -54,11 +68,17 @@ impl From<rusqlite::Error> for Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Clone)]
-pub struct Db(Arc<Mutex<Connection>>);
+pub struct Db {
+    conn: Arc<Mutex<Connection>>,
+    directory: Arc<PathBuf>,
+    actor: Actor,
+}
 
 /// A single transaction. Feature code only sees the typed operations below.
 pub struct Tx<'a> {
     conn: &'a Connection,
+    actor: &'a Actor,
+    directory: &'a Path,
     committed: RefCell<Vec<Box<dyn FnOnce()>>>,
 }
 
@@ -76,7 +96,26 @@ impl Db {
         conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;")?;
         migrations::apply(&mut conn)?;
         conn.execute_batch("PRAGMA journal_mode=WAL;")?;
-        Ok(Self(Arc::new(Mutex::new(conn))))
+        let directory = if path == Path::new(":memory:") {
+            std::env::current_dir()?
+        } else {
+            let mut file = path.canonicalize()?;
+            file.pop();
+            file
+        };
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+            directory: Arc::new(directory),
+            actor: Actor::System,
+        })
+    }
+
+    /// A request-scoped handle. The shared connection never holds actor state.
+    pub fn as_actor(&self, actor: Actor) -> Self {
+        Self {
+            actor,
+            ..self.clone()
+        }
     }
 
     pub async fn run<T: Send + 'static>(
@@ -95,12 +134,18 @@ impl Db {
         T: Send + 'static,
         E: From<Error> + Send + 'static,
     {
-        let conn = self.0.clone();
+        let Self {
+            conn,
+            directory,
+            actor,
+        } = self.clone();
         tokio::task::spawn_blocking(move || {
             let mut guard = conn.lock().map_err(|_| Error::Unavailable)?;
             let sql = guard.transaction().map_err(Error::from)?;
             let tx = Tx {
                 conn: &sql,
+                actor: &actor,
+                directory: &directory,
                 committed: RefCell::default(),
             };
             let result = f(&tx)?;

@@ -60,6 +60,18 @@ impl Pairing {
         Ok(display)
     }
 
+    pub fn pending(&self) -> Result<bool> {
+        let pending = self.pending.lock().map_err(|_| PairingError::Unavailable)?;
+        Ok(pending
+            .as_ref()
+            .is_some_and(|code| code.expires > Instant::now()))
+    }
+
+    pub fn cancel(&self) -> Result<()> {
+        *self.pending.lock().map_err(|_| PairingError::Unavailable)? = None;
+        Ok(())
+    }
+
     pub fn proof(&self, origin: &str) -> Result<String> {
         let pending = self.pending.lock().map_err(|_| PairingError::Unavailable)?;
         let code = pending
@@ -116,5 +128,16 @@ mod tests {
         pairing.pending.lock().unwrap().as_mut().unwrap().expires = Instant::now();
         assert!(pairing.proof("origin").is_err());
         assert!(pairing.consume(&last).is_err());
+    }
+
+    #[test]
+    fn administrator_can_cancel_a_pending_invite() {
+        let pairing = Pairing::new("ca".into(), "leaf".into());
+        assert!(!pairing.pending().unwrap());
+        let code = pairing.issue().unwrap().replace('-', "");
+        assert!(pairing.pending().unwrap());
+        pairing.cancel().unwrap();
+        assert!(!pairing.pending().unwrap());
+        assert!(pairing.consume(&code).is_err());
     }
 }

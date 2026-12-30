@@ -1,0 +1,23 @@
+{
+  "name": "ash-cloud-console",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "tsc --noEmit && node ../scripts/check-sync.mjs",
+    "build": "npm run check && node build.mjs",
+    "format": "prettier --write src api.js api.d.ts index.html style.css"
+  },
+  "dependencies": {
+    "lucide-react": "0.575.0",
+    "react": "19.2.6",
+    "react-dom": "19.2.6"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.17",
+    "@types/react-dom": "19.2.5",
+    "esbuild": "0.27.7",
+    "prettier": "3.8.1",
+    "typescript": "5.9.3"
+  },
+  "prettier": { "printWidth": 110, "singleQuote": true }
+}

@@ -110,7 +110,8 @@ async fn manage(
         request.method().clone()
     };
     let owner = bearer(headers)?;
-    let admin = app.content_admin(headers).await?;
+    let actor = app.content_actor(headers).await?;
+    let admin = actor.is_some();
     if method != Method::GET && !admin {
         app.limits.check(peer.ip())?;
     }
@@ -164,7 +165,12 @@ async fn manage(
         admin,
         action,
     };
-    let outcome = change.execute(&app.db).await?;
+    let outcome = change
+        .execute(
+            &app.db
+                .as_actor(actor.unwrap_or(crate::storage::Actor::Owner)),
+        )
+        .await?;
     let (status, meta) = match outcome {
         Outcome::Deleted => return Ok(StatusCode::NO_CONTENT.into_response()),
         Outcome::Current(meta) => (StatusCode::OK, meta),
@@ -220,7 +226,14 @@ pub(super) fn describe(app: &App, s: Summary) -> Value {
         "kind":s.kind,"sharedAt":s.created,"expiresAt":s.expires,"version":s.version})
 }
 
-pub(crate) async fn list(State(app): State<App>) -> Result<Json<Vec<Value>>> {
-    let rows = share::list(&app.db).await?;
+pub(crate) async fn list(
+    State(app): State<App>,
+    axum::extract::Query(page): axum::extract::Query<crate::http::ListQuery>,
+) -> Result<Json<Vec<Value>>> {
+    let selection = page.selection()?;
+    let rows = app
+        .db
+        .run(move |tx| tx.select_shares(crate::storage::now(), selection))
+        .await?;
     Ok(Json(rows.into_iter().map(|s| describe(&app, s)).collect()))
 }

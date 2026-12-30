@@ -1,4 +1,4 @@
-//! Only the interactive CLI renders invites. Never put them in service.log or discovery.
+//! Render desktop invites for the interactive CLI. Never put them in service.log or discovery.
 use anyhow::{Context, Result};
 use ash_cloud_protocol::{CODE_LIFETIME, PairingInvite};
 use qrcode::{QrCode, render::unicode::Dense1x2};

@@ -1,7 +1,10 @@
 //! Content administration is shared with paired clients. Installation
 //! management is exclusively available to the master over loopback.
+mod audit;
 mod console;
 mod devices;
+mod invite;
+pub(crate) mod maintenance;
 use crate::{
     ApiError, App, MAX_UPLOAD, MIB, Result,
     http::{files, share, sites, sync},
@@ -19,12 +22,14 @@ use serde_json::{Value, json};
 
 async fn require_content_admin(
     State(app): State<App>,
-    req: Request,
+    mut req: Request,
     next: Next,
 ) -> Result<Response> {
-    if !app.content_admin(req.headers()).await? {
-        return Err(ApiError(StatusCode::UNAUTHORIZED, "Admin token required"));
-    }
+    let actor = app
+        .content_actor(req.headers())
+        .await?
+        .ok_or(ApiError(StatusCode::UNAUTHORIZED, "Admin token required"))?;
+    req.extensions_mut().insert(app.db.as_actor(actor));
     let _permit =
         if req.method() == axum::http::Method::PUT || req.method() == axum::http::Method::POST {
             Some(
@@ -55,14 +60,57 @@ async fn info(
 ) -> Json<Value> {
     Json(json!({
         "origin":app.url(""),"privateOrigin":app.origin(app.network.port+1),"maxBytes":MAX_UPLOAD,
-        "protocol":1,"capabilities":["share","sites","files"],"localAdmin":loopback && app.master(&headers),
+        "protocol":1,"capabilities":["share","sites","files"],"syncPageLimit":ash_cloud_sync::MAX_PAGE_SIZE,"localAdmin":loopback && app.master(&headers),
     }))
 }
 
-async fn status(State(app): State<App>) -> Result<Json<Value>> {
-    let (usage, history) = app
+fn describe_policy(p: crate::storage::Policy) -> Value {
+    json!({"limitMiB":p.limit_mib,"reserveMiB":p.reserve_mib,
+           "keepVersions":p.keep_versions,"maxAgeDays":p.max_age_days})
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct PolicyUpdate {
+    #[serde(rename = "limitMiB")]
+    limit_mib: Option<u32>,
+    #[serde(rename = "reserveMiB")]
+    reserve_mib: Option<u32>,
+    keep_versions: Option<u32>,
+    max_age_days: Option<u32>,
+}
+
+async fn update_policy(
+    State(app): State<App>,
+    Json(input): Json<PolicyUpdate>,
+) -> Result<Json<Value>> {
+    let policy = app
         .db
-        .run(|tx| Ok((tx.usage(now())?, tx.migration_history()?)))
+        .as_actor(crate::storage::Actor::Master)
+        .transaction(move |tx| -> Result<_> {
+            let current = tx.policy()?;
+            let policy = crate::storage::Policy {
+                limit_mib: input.limit_mib.unwrap_or(current.limit_mib),
+                reserve_mib: input.reserve_mib.unwrap_or(current.reserve_mib),
+                keep_versions: input.keep_versions.unwrap_or(current.keep_versions),
+                max_age_days: input.max_age_days.unwrap_or(current.max_age_days),
+            };
+            if !policy.valid() {
+                return Err(ApiError::bad("Invalid storage policy"));
+            }
+            if policy != current {
+                tx.set_policy(policy)?;
+            }
+            Ok(policy)
+        })
+        .await?;
+    Ok(Json(describe_policy(policy)))
+}
+
+async fn status(State(app): State<App>) -> Result<Json<Value>> {
+    let (usage, history, policy) = app
+        .db
+        .run(|tx| Ok((tx.usage(now())?, tx.migration_history()?, tx.policy()?)))
         .await?;
     let migrations: Vec<_> = history
         .into_iter()
@@ -74,7 +122,9 @@ async fn status(State(app): State<App>) -> Result<Json<Value>> {
         .collect();
     Ok(Json(json!({
         "schemaVersion":SCHEMA_VERSION,"migrations":migrations,
+        "policy":describe_policy(policy),
         "usage":{
+            "availableBytes":usage.available_bytes,"storedBytes":usage.stored_share_bytes+usage.blob_bytes,
             "logicalShareBytes":usage.logical_share_bytes, "storedShareBytes":usage.stored_share_bytes,
             "shareLimitBytes":ash_cloud_share::SHARE_LIMIT, "blobBytes":usage.blob_bytes,
             "sites":usage.sites, "files":usage.files, "devices":usage.devices,
@@ -108,12 +158,24 @@ pub(crate) fn routes(app: &App, loopback: bool) -> Router<App> {
                     header::IF_MATCH,
                     header::IF_NONE_MATCH,
                 ])
-                .expose_headers([header::ETAG]),
+                .expose_headers([header::ETAG, sync::CURSOR]),
         );
 
     let mut routes = admin.merge(console::routes());
     if loopback {
         let local = devices::routes()
+            .route("/v1/admin/audit", get(audit::list))
+            .route(
+                "/v1/admin/maintenance",
+                get(maintenance::status).post(maintenance::start),
+            )
+            .route(
+                "/v1/admin/invite",
+                get(invite::status)
+                    .post(invite::issue)
+                    .delete(invite::cancel),
+            )
+            .route("/v1/admin/policy", axum::routing::patch(update_policy))
             .route("/v1/admin/status", get(status))
             .layer(DefaultBodyLimit::max(4096))
             .route_layer(middleware::from_fn_with_state(app.clone(), require_master));

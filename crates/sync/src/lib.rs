@@ -1,10 +1,14 @@
 //! Pull the management catalog from one committed database snapshot.
 //! This is a read model. It never copies bodies, device records or private shares.
+mod pages;
 use ash_cloud_files as files;
 use ash_cloud_share as share;
 use ash_cloud_sites as sites;
 use ash_cloud_storage::{Db, Result, Tx, digest, now};
+pub use pages::{Cursor, Page};
 use serde_json::Value;
+
+pub const MAX_PAGE_SIZE: u32 = 200;
 
 pub struct Catalog {
     pub shares: Vec<share::Summary>,

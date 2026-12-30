@@ -1,5 +1,5 @@
 //! Snapshot persistence. Metadata, the body and deletion markers commit together.
-use crate::{Result, Tx, digest, require_changed};
+use crate::{Result, Tx, digest, now};
 use rusqlite::{OptionalExtension, params};
 
 pub struct Record {
@@ -7,6 +7,7 @@ pub struct Record {
     pub owner: String,
     pub reader: Option<String>,
     pub version: Option<String>,
+    pub revision: i64,
     pub kind: Option<String>,
     pub created: i64,
     pub expires: Option<i64>,
@@ -34,12 +35,30 @@ pub struct Snapshot<'a> {
     pub bytes: &'a [u8],
 }
 
+// Existing v1 clients already store and echo a 64-character opaque version.
+// Keep their initial validator across migration, then advance even on TTL edits.
+fn validator(body: String, revision: i64) -> String {
+    if revision == 1 {
+        body
+    } else {
+        digest(format!("ash-share-revision/{revision}/{body}"))
+    }
+}
+
+impl Record {
+    pub fn validator(&self) -> Option<String> {
+        self.version
+            .clone()
+            .map(|body| validator(body, self.revision))
+    }
+}
+
 impl Tx<'_> {
     pub fn share(&self, id: &str) -> Result<Option<Record>> {
         Ok(self
             .conn
             .query_row(
-                "SELECT private,owner,reader,version,kind,created,expires FROM shares WHERE id=?1",
+                "SELECT private,owner,reader,version,kind,created,expires,revision FROM shares WHERE id=?1",
                 [id],
                 |r| {
                     Ok(Record {
@@ -50,6 +69,7 @@ impl Tx<'_> {
                         kind: r.get(4)?,
                         created: r.get(5)?,
                         expires: r.get(6)?,
+                        revision: r.get(7)?,
                     })
                 },
             )
@@ -57,20 +77,31 @@ impl Tx<'_> {
     }
 
     pub fn public_shares(&self, time: i64) -> Result<Vec<Summary>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id,title,kind,created,expires,version FROM shares
-            WHERE private=0 AND version IS NOT NULL AND (expires IS NULL OR expires>?1)
-            ORDER BY created DESC",
-        )?;
+        self.select_shares(time, crate::Selection::All)
+    }
+
+    pub fn select_shares(
+        &self,
+        time: i64,
+        selection: crate::Selection<'_>,
+    ) -> Result<Vec<Summary>> {
+        let (sql, args) = selection.query(
+            "SELECT id,title,kind,created,expires,version,revision FROM shares
+            WHERE private=0 AND version IS NOT NULL AND (expires IS NULL OR expires>?)",
+            "id",
+            "created DESC,id",
+            vec![time.into()],
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
         Ok(stmt
-            .query_map([time], |r| {
+            .query_map(rusqlite::params_from_iter(args), |r| {
                 Ok(Summary {
                     id: r.get(0)?,
                     title: r.get(1)?,
                     kind: r.get(2)?,
                     created: r.get(3)?,
                     expires: r.get(4)?,
-                    version: r.get(5)?,
+                    version: validator(r.get(5)?, r.get(6)?),
                 })
             })?
             .collect::<rusqlite::Result<_>>()?)
@@ -94,11 +125,15 @@ impl Tx<'_> {
         )?)
     }
 
-    pub fn set_share_expiry(&self, id: &str, expires: Option<i64>) -> Result<()> {
-        require_changed(self.conn.execute(
-            "UPDATE shares SET expires=?1 WHERE id=?2 AND version IS NOT NULL",
-            params![expires, id],
-        )?)
+    pub fn set_share_expiry(&self, id: &str, expires: Option<i64>) -> Result<String> {
+        let (version, private) = self.conn.query_row(
+            "UPDATE shares SET expires=?1,revision=revision+1,updated_at=?3
+             WHERE id=?2 AND version IS NOT NULL RETURNING version,revision,private",
+            params![expires, id, now()],
+            |r| Ok((validator(r.get(0)?, r.get(1)?), r.get::<_, bool>(2)?)),
+        )?;
+        self.audit("share.renew", (!private).then_some(id), None)?;
+        Ok(version)
     }
 
     pub fn revoke_share(
@@ -109,38 +144,74 @@ impl Tx<'_> {
         time: i64,
         deadline: i64,
     ) -> Result<()> {
-        self.conn.execute("INSERT INTO shares(id,private,owner,created,deadline) VALUES(?1,?2,?3,?4,?5)
-            ON CONFLICT(id) DO UPDATE SET reader=NULL,version=NULL,kind=NULL,title=NULL,expires=NULL",
-            params![id,private,owner,time,deadline])?;
+        let changed = self.conn.execute(
+            "INSERT INTO shares(id,private,owner,created,deadline,updated_at)
+             VALUES(?1,?2,?3,?4,?5,?4) ON CONFLICT(id) DO UPDATE SET
+             revision=revision+1,updated_at=?4,reader=NULL,version=NULL,
+             kind=NULL,title=NULL,expires=NULL WHERE shares.version IS NOT NULL",
+            params![id, private, owner, time, deadline],
+        )?;
+        if changed > 0 {
+            self.audit("share.revoke", (!private).then_some(id), None)?;
+        }
         Ok(())
     }
 
-    // Count every live link, including duplicates. Replacements do not pay twice.
-    pub fn other_share_bytes(&self, id: &str, time: i64) -> Result<i64> {
+    pub(super) fn live_share_bytes(&self, time: i64) -> Result<i64> {
         Ok(self.conn.query_row(
-            "SELECT coalesce(sum(length(bytes)),0) FROM shares JOIN share_bodies USING(version)
-            WHERE id<>?1 AND (expires IS NULL OR expires>?2)",
-            params![id, time],
+            "SELECT link_bytes - (SELECT coalesce(sum(length(bytes)),0)
+                FROM shares JOIN share_bodies USING(version) WHERE expires<=?1)
+            FROM storage_usage WHERE id=1",
+            [time],
             |r| r.get(0),
         )?)
     }
 
+    pub fn other_share_bytes(&self, id: &str, time: i64) -> Result<i64> {
+        let previous: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT length(bytes) FROM shares JOIN share_bodies USING(version)
+                WHERE id=?1 AND (expires IS NULL OR expires>?2)",
+                params![id, time],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(self.live_share_bytes(time)? - previous.unwrap_or(0))
+    }
+
     pub fn put_share(&self, s: Snapshot<'_>) -> Result<String> {
-        let version = digest(s.bytes);
-        self.conn.execute(
-            "INSERT INTO share_bodies(version,bytes) VALUES(?1,?2) ON CONFLICT(version) DO NOTHING",
-            params![version, s.bytes],
-        )?;
-        self.conn.execute("INSERT INTO shares(id,private,owner,reader,version,created,expires,deadline,kind,title)
-            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
-            ON CONFLICT(id) DO UPDATE SET version=excluded.version,title=excluded.title",
-            params![s.id,s.private,s.owner,s.reader,version,s.created,s.expires,s.deadline,s.kind,s.title])?;
-        Ok(version)
+        self.write_payload(s.bytes.len(), || {
+            let version = digest(s.bytes);
+            self.conn.execute(
+                "INSERT INTO share_bodies(version,bytes) VALUES(?1,?2) ON CONFLICT(version) DO NOTHING",
+                params![version, s.bytes],
+            )?;
+            let revision = self.conn.query_row(
+                "INSERT INTO shares(id,private,owner,reader,version,created,expires,deadline,kind,title,updated_at)
+                VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+                ON CONFLICT(id) DO UPDATE SET version=excluded.version,title=excluded.title,
+                    revision=revision+1,updated_at=excluded.updated_at RETURNING revision",
+                params![
+                    s.id, s.private, s.owner, s.reader, version, s.created, s.expires,
+                    s.deadline, s.kind, s.title, now()
+                ],
+                |r| r.get(0),
+            )?;
+            let action = if revision == 1 { "share.create" } else { "share.replace" };
+            self.audit(action, (!s.private).then_some(s.id), None)?;
+            Ok(validator(version, revision))
+        })
     }
 
     pub(super) fn expire_shares(&self, time: i64) -> Result<()> {
         self.conn.execute(
-            "UPDATE shares SET version=NULL,title=NULL,kind=NULL,reader=NULL,expires=NULL
+            "INSERT INTO audit_logs(created,actor,action,target)
+             SELECT ?1,'system','share.expire',CASE WHEN private=0 THEN id END FROM shares WHERE expires<=?1",
+            [time])?;
+        self.conn.execute(
+            "UPDATE shares SET revision=revision+1,updated_at=?1,
+            version=NULL,title=NULL,kind=NULL,reader=NULL,expires=NULL
             WHERE expires<=?1",
             [time],
         )?;

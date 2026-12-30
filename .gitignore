@@ -2,3 +2,5 @@
 /data/
 .DS_Store
 .env
+
+/admin/node_modules/

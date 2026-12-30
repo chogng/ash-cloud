@@ -1,7 +1,7 @@
 use crate::{ApiError, App, Lifetime, Result};
 use ash_cloud_files::{self as files, Error, File, Filename};
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Multipart, Path, Query, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
@@ -29,7 +29,10 @@ pub(crate) fn routes() -> Router<App> {
             axum::routing::post(link).delete(revoke),
         )
 }
-async fn upload(State(app): State<App>, mut data: Multipart) -> Result<impl IntoResponse> {
+async fn upload(
+    Extension(db): Extension<crate::Db>,
+    mut data: Multipart,
+) -> Result<impl IntoResponse> {
     let field = data
         .next_field()
         .await?
@@ -39,7 +42,7 @@ async fn upload(State(app): State<App>, mut data: Multipart) -> Result<impl Into
     if data.next_field().await?.is_some() {
         return Err(ApiError::bad("Expected one file"));
     }
-    let file = files::upload(&app.db, name, bytes).await?;
+    let file = files::upload(&db, name, bytes).await?;
     Ok((
         StatusCode::CREATED,
         Json(json!({
@@ -54,8 +57,15 @@ pub(super) fn describe(app: &App, file: File) -> Value {
         "url":url,"expiresAt":file.expires,"sha256":file.hash})
 }
 
-async fn list(State(app): State<App>) -> Result<Json<Vec<Value>>> {
-    let rows = files::list(&app.db).await?;
+async fn list(
+    State(app): State<App>,
+    axum::extract::Query(page): axum::extract::Query<crate::http::ListQuery>,
+) -> Result<Json<Vec<Value>>> {
+    let selection = page.selection()?;
+    let rows = app
+        .db
+        .run(move |tx| files::selected(tx, crate::storage::now(), selection))
+        .await?;
     Ok(Json(rows.into_iter().map(|f| describe(&app, f)).collect()))
 }
 
@@ -90,19 +100,20 @@ pub(crate) async fn download_link(
 
 async fn link(
     State(app): State<App>,
+    Extension(db): Extension<crate::Db>,
     Path(id): Path<String>,
     Query(ttl): Query<Lifetime>,
 ) -> Result<Json<Value>> {
-    let link = files::link(&app.db, id, ttl.ttl).await?;
+    let link = files::link(&db, id, ttl.ttl).await?;
     Ok(Json(
         json!({"url":app.url(&format!("/f/{}",link.key)),"expiresAt":link.expires}),
     ))
 }
-async fn revoke(State(app): State<App>, Path(id): Path<String>) -> Result<StatusCode> {
-    files::revoke(&app.db, id).await?;
+async fn revoke(Extension(db): Extension<crate::Db>, Path(id): Path<String>) -> Result<StatusCode> {
+    files::revoke(&db, id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
-async fn remove(State(app): State<App>, Path(id): Path<String>) -> Result<StatusCode> {
-    files::remove(&app.db, id).await?;
+async fn remove(Extension(db): Extension<crate::Db>, Path(id): Path<String>) -> Result<StatusCode> {
+    files::remove(&db, id).await?;
     Ok(StatusCode::NO_CONTENT)
 }

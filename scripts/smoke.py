@@ -52,6 +52,7 @@ def smoke(exe, root, lan, discovery, auto):
     port = free_port_pair()
     env = dict(os.environ, ASH_CLOUD_DATA=str(data))
     env.pop("ASH_CLOUD_LAN", None)
+    env.pop("ASH_CLOUD_BACKUP_DIR", None)
     start = ["up"] if auto else ["up", "--lan", lan] if lan else ["up", "--local"]
 
     def cli(*command, fail=False):
@@ -102,12 +103,13 @@ def smoke(exe, root, lan, discovery, auto):
         local = f"http://127.0.0.1:{port}"
         master = {"Authorization": "Bearer " + token.decode()}
         status = json.loads(cli("admin", "status"))
-        assert status["schemaVersion"] == len(status["migrations"]) == 1
-        assert status["migrations"][0]["name"] == "001_initial"
+        assert status["schemaVersion"] == len(status["migrations"]) == 5
+        assert [step["name"] for step in status["migrations"]] == ["001_initial", "002_integrity", "003_storage", "004_audit", "005_sync"]
         assert all(m["appliedAt"] for m in status["migrations"])
         assert json.loads(cli("admin", "devices")) == []
         assert json.loads(fetch(urllib.request.Request(local + "/v1/info", headers=master)))["localAdmin"]
-        for endpoint in ("/v1/admin/devices", "/v1/admin/status"):
+        assert json.loads(cli("admin", "audit")) == {"items": [], "nextBefore": None}
+        for endpoint in ("/v1/admin/devices", "/v1/admin/status", "/v1/admin/audit", "/v1/admin/maintenance", "/v1/admin/invite"):
             rejected(local + endpoint)
             if lan:
                 rejected(origin + endpoint, 404, headers=master)
@@ -146,6 +148,7 @@ def smoke(exe, root, lan, discovery, auto):
             record = devices + "/" + device_id
             rejected(devices, headers=auth)
             rejected(local + "/v1/admin/status", headers=auth)
+            rejected(local + "/v1/admin/audit", headers=auth)
             rejected(record, headers=auth, method="DELETE")
             rejected(record, headers=auth, method="PATCH", data=b"{}")
             item, = json.loads(cli("admin", "devices"))
@@ -159,6 +162,15 @@ def smoke(exe, root, lan, discovery, auto):
             second = json.loads(fetch(urllib.request.Request(origin + "/v1/pair", **redeem(another))))
             other_auth = {"Authorization": "Bearer " + second["token"]}
             assert second["deviceId"] != device_id
+            invite_url = local + "/v1/admin/invite"
+            rejected(invite_url, headers=auth, data=b"")
+            invite = json.loads(fetch(urllib.request.Request(invite_url, headers=master, data=b"")))
+            assert set(invite["modules"]) == {"0", "1"} and invite["ttl"] == 300
+            pending = urllib.request.Request(invite_url, headers=master)
+            assert json.loads(fetch(pending)) == {"enabled": True, "pending": True}
+            fetch(urllib.request.Request(invite_url, method="DELETE", headers=master))
+            assert not json.loads(fetch(pending))["pending"]
+            rejected(origin + "/v1/pair", **redeem(invite["code"].replace("-", "").encode()))
             print("Passed TLS proof, one-time pairing, rotation and credential isolation")
         else:
             assert b"Pairing code" not in startup
@@ -178,6 +190,7 @@ def smoke(exe, root, lan, discovery, auto):
         sync_url = origin + "/v1/sync"
         with http.open(urllib.request.Request(sync_url, headers=headers), timeout=8) as response:
             revision = response.headers["ETag"]
+            cursor = response.headers["X-Ash-Sync-Cursor"]
             catalog = json.load(response)
         assert set(catalog) == {"shares", "sites", "files"}
         for collection in catalog:
@@ -188,11 +201,32 @@ def smoke(exe, root, lan, discovery, auto):
         assert catalog["shares"][0]["url"] == link
         conditional = {**headers, "If-None-Match": revision}
         rejected(sync_url, 304, headers=conditional)
+        latest = json.loads(cli("admin", "audit", "--limit", "1"))
+        assert latest["items"][0]["action"] == "file.link"
+        previous = json.loads(cli("admin", "audit", "--before", str(latest["nextBefore"])))
+        assert previous["items"][0]["action"] == "file.upload"
+        assert file_url not in json.dumps(latest) and token not in json.dumps(previous).encode()
+        cli("admin", "audit", "--device", "bad", fail=True)
         usage = json.loads(cli("admin", "status"))["usage"]
         assert usage["sites"] == usage["files"] == 1
         assert 0 < usage["storedShareBytes"] == usage["logicalShareBytes"] < usage["shareLimitBytes"]
         assert usage["blobBytes"] == len(b"<h1>Ash</h1>console.log(1)hello")
+        backup = root / "snapshot"
+        restored = root / "restored"
+        assert json.loads(cli("admin", "policy", "--keep-versions", "5"))["keepVersions"] == 5
+        cli("admin", "vacuum", fail=True)
+        cli("admin", "backup", str(backup))
+        cli("--data-dir", str(backup), "up", "--local", fail=True)
+        cli("admin", "verify-backup", str(backup))
+        cli("admin", "restore", str(backup), fail=True)
+        cli("--data-dir", str(restored), "admin", "restore", str(backup))
+        assert cli("--data-dir", str(restored), "token").strip() == token
+        assert json.loads(cli("--data-dir", str(restored), "admin", "check"))["verifiedBlobs"] == 3
+        if lan:
+            assert (restored / "ash-cloud-ca.crt").read_bytes() == original_ca
+            assert (restored / "ca.key").read_bytes() == (data / "ca.key").read_bytes()
         cli("down")
+        cli("admin", "vacuum")
         cli("status", fail=True)
         report = json.loads(cli("admin", "check"))
         assert report["ok"] and not report["pending"]
@@ -202,11 +236,17 @@ def smoke(exe, root, lan, discovery, auto):
         assert cli("token").strip() == token
         assert not lan or ca.read_bytes() == original_ca
         rejected(sync_url, 304, headers=conditional)
+        delta = json.loads(fetch(urllib.request.Request(sync_url + "?since=" + cursor, headers=headers)))
+        assert not delta["more"] and delta["cursor"] == cursor
+        assert all(delta[k] == delta["deleted"][k] == [] for k in catalog)
         if lan:
             assert json.loads(fetch(info))["origin"] == origin
             names = {r["id"]: r["label"] for r in json.loads(cli("admin", "devices"))}
             assert names == {device_id: "Laptop", second["deviceId"]: ""}
             cli("admin", "revoke", device_id)
+            log = json.loads(cli("admin", "audit", "--device", device_id))
+            assert [item["action"] for item in log["items"]] == ["device.revoke", "device.rename", "device.pair"]
+            assert device not in json.dumps(log)
             rejected(record, 404, headers=master, method="DELETE")
             rejected(origin + "/v1/info", headers=auth)
             rejected(origin + "/v1/files", headers=auth)

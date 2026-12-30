@@ -13,7 +13,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 port="${ASH_TEST_PORT:-17626}"
-env -u ASH_CLOUD_LAN target/debug/ash-cloud start --port "$port" --data-dir "$scratch" > "$scratch/server.log" 2>&1 &
+env -u ASH_CLOUD_LAN -u ASH_CLOUD_BACKUP_DIR target/debug/ash-cloud start --port "$port" --data-dir "$scratch" > "$scratch/server.log" 2>&1 &
 pid=$!
 export ASH_SHARE_TEST_ORIGIN="http://127.0.0.1:$port"
 for i in {1..100}; do

@@ -16,10 +16,12 @@ ash-cloud-sync.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 tokio.workspace = true
 uuid.workspace = true
 axum = { version = "0.8", features = ["multipart"] }
 axum-server = { version = "0.8", features = ["tls-rustls-no-provider"] }
+qrcode = { version = "0.14", default-features = false }
 mime_guess = "2"
 percent-encoding = "2"
 rcgen = { version = "0.14", features = ["pem"] }

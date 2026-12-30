@@ -36,10 +36,15 @@ impl Host {
         Self::bind(None)
     }
     fn bind(lan: Option<String>) -> Self {
-        let tmp = tempfile::tempdir().unwrap();
-        static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(31000);
+        Self::in_dir(lan, tempfile::tempdir().unwrap())
+    }
+    fn in_dir(lan: Option<String>, tmp: tempfile::TempDir) -> Self {
+        // Give concurrent test binaries different starting ranges. Probing
+        // alone leaves a race between the probe and the child's bind.
+        static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+        let base = 31000 + 32 * (std::process::id() % 500) as u16;
         let port = loop {
-            let p = NEXT.fetch_add(2, std::sync::atomic::Ordering::Relaxed);
+            let p = base + NEXT.fetch_add(2, std::sync::atomic::Ordering::Relaxed);
             if TcpListener::bind(("127.0.0.1", p)).is_ok()
                 && TcpListener::bind(("127.0.0.1", p + 1)).is_ok()
             {
@@ -64,7 +69,8 @@ impl Host {
     }
     fn launch(dir: &std::path::Path, port: u16, lan: &Option<String>) -> Child {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_ash-cloud"));
-        cmd.env_remove("ASH_CLOUD_LAN");
+        cmd.env_remove("ASH_CLOUD_LAN")
+            .env_remove("ASH_CLOUD_BACKUP_DIR");
         if let Some(ip) = lan {
             cmd.env("ASH_CLOUD_LAN", ip);
         }
@@ -471,25 +477,24 @@ fn ash_desktop_health_and_admin_preflight() {
     );
     let info = data(host.admin("GET", "/v1/info"), 200);
     assert_eq!(info["protocol"], 1);
+    assert_eq!(info["syncPageLimit"], 200);
     assert_eq!(info["capabilities"], json!(["share", "sites", "files"]));
 }
 
 #[test]
 fn local_management_is_separate_from_share_and_reports_live_usage() {
     let host = Host::start();
-    for asset in [
-        "/",
-        "/app.js",
-        "/content.js",
-        "/api.js",
-        "/ui.js",
-        "/devices.js",
-        "/style.css",
-    ] {
+    for asset in ["/", "/app.js", "/style.css"] {
         let response = check(host.client.get(host.url(asset)), 200);
         assert!(!response.text().unwrap().contains(&host.token));
     }
-    for path in ["/v1/admin/status", "/v1/admin/devices"] {
+    for path in [
+        "/v1/admin/status",
+        "/v1/admin/devices",
+        "/v1/admin/audit",
+        "/v1/admin/maintenance",
+        "/v1/admin/invite",
+    ] {
         check(host.client.get(host.url(path)), 401);
         check(
             host.client
@@ -571,6 +576,7 @@ fn sync_requires_authorization_and_revalidates_public_metadata() {
     let pull = || host.admin("GET", "/v1/sync");
     let initial = check(pull(), 200);
     let tag = initial.headers()["etag"].clone();
+    let cursor = initial.headers()["x-ash-sync-cursor"].clone();
     assert_eq!(
         initial.json::<Value>().unwrap(),
         json!({"shares":[],"sites":[],"files":[]})
@@ -584,7 +590,26 @@ fn sync_requires_authorization_and_revalidates_public_metadata() {
         201,
     );
     let cached = check(pull().header("If-None-Match", &tag), 304);
+    assert_eq!(cached.headers()["x-ash-sync-cursor"], cursor);
     assert!(cached.bytes().unwrap().is_empty());
+    let delta = data(pull().query(&[("since", cursor.to_str().unwrap())]), 200);
+    assert_eq!(delta["cursor"], cursor.to_str().unwrap());
+    assert_eq!(delta["more"], false);
+    assert_eq!(delta["shares"], json!([]));
+    let audit = data(host.admin("GET", "/v1/admin/audit"), 200);
+    assert_eq!(audit["items"][0]["action"], "share.create");
+    assert_eq!(audit["items"][0]["actor"], "owner");
+    assert!(audit["items"][0]["target"].is_null());
+    for hidden in [&id, &owner, &reader, &host.token, &"<Demo>".to_string()] {
+        assert!(!audit.to_string().contains(hidden));
+        assert!(!delta.to_string().contains(hidden));
+    }
+    check(
+        host.client
+            .get(format!("{private}/v1/admin/audit"))
+            .bearer_auth(&host.token),
+        404,
+    );
     check(
         host.client
             .get(&url)
@@ -608,5 +633,389 @@ fn sync_requires_authorization_and_revalidates_public_metadata() {
     assert_eq!(
         check(pull().header("If-None-Match", &second), 200).headers()["etag"],
         tag
+    );
+}
+
+#[test]
+fn share_validator_tracks_ttl_edits_across_catalog_retries_and_restart() {
+    let mut host = Host::start();
+    let url = host.url(&format!("/v1/shares/{}", share_id()));
+    let owner = "1".repeat(64);
+    let first = data(upload(&host.client, &url, &owner), 201);
+    let old = first["version"].as_str().unwrap();
+    let renew = |h: &Host, ttl: u32, tag: &str| {
+        h.client
+            .patch(&url)
+            .bearer_auth(&owner)
+            .query(&[("ttl", ttl)])
+            .header("If-Match", tag)
+    };
+    let start = data(host.admin("GET", "/v1/sync?limit=1"), 200);
+    let one_hour = data(renew(&host, 3600, old), 200);
+    let current = one_hour["version"].as_str().unwrap();
+    assert_ne!(current, old);
+    assert_eq!(current.len(), 64);
+    check(renew(&host, 0, old), 409);
+    assert_eq!(data(upload(&host.client, &url, &owner), 200), one_hour);
+    let delta = data(
+        host.admin("GET", "/v1/sync?limit=1")
+            .query(&[("since", start["cursor"].as_str().unwrap())]),
+        200,
+    );
+    assert_eq!(delta["more"], false);
+    assert_eq!(delta["shares"][0]["version"], current);
+    assert_eq!(delta["shares"][0]["expiresAt"], one_hour["expiresAt"]);
+    let audit = data(host.admin("GET", "/v1/admin/audit"), 200);
+    assert_eq!(audit["items"].as_array().unwrap().len(), 2);
+    assert_eq!(audit["items"][0]["action"], "share.renew");
+    assert_eq!(
+        data(host.admin("GET", "/v1/sync"), 200)["shares"][0]["version"],
+        current
+    );
+    host.restart();
+    assert_eq!(
+        data(host.client.get(&url).bearer_auth(&owner), 200),
+        one_hour
+    );
+    check(renew(&host, 0, old), 409);
+    let permanent = data(renew(&host, 0, current), 200);
+    assert!(permanent.get("expiresAt").is_none());
+    assert_ne!(permanent["version"], current);
+}
+
+#[test]
+fn local_policy_controls_quota_and_release_deletion() {
+    let _lock = LOOPBACK_SITES.lock().unwrap();
+    let host = Host::start();
+    let policy = "/v1/admin/policy";
+    check(
+        host.client
+            .patch(host.url(policy))
+            .json(&json!({"limitMiB":1})),
+        401,
+    );
+    check(
+        host.admin("PATCH", policy).json(&json!({"limitMiB":0})),
+        400,
+    );
+    check(
+        host.admin("PATCH", policy).json(&json!({"keepVersions":2})),
+        200,
+    );
+    for v in ["one", "two", "three"] {
+        check(host.deploy(v), 201);
+    }
+    let versions = data(host.admin("GET", "/v1/sites/app"), 200);
+    assert_eq!(versions["versions"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        data(host.admin("GET", "/v1/sites?limit=1"), 200),
+        json!([versions])
+    );
+    let page = data(host.admin("GET", "/v1/sync?limit=1"), 200);
+    assert_eq!(page["sites"], json!([versions]));
+    for (n, status) in [(3, 409), (1, 404), (2, 204)] {
+        check(
+            host.admin("DELETE", &format!("/v1/sites/app/versions/{n}")),
+            status,
+        );
+    }
+    let active_page = check(host.client.get(versions["url"].as_str().unwrap()), 200);
+    assert_eq!(active_page.text().unwrap(), "three");
+    check(
+        host.admin("PATCH", policy)
+            .json(&json!({"reserveMiB":2147483647})),
+        200,
+    );
+    check(host.deploy("denied"), 507);
+    let delta = data(
+        host.admin("GET", "/v1/sync")
+            .query(&[("since", page["cursor"].as_str().unwrap())]),
+        200,
+    );
+    assert_eq!(delta["sites"].as_array().unwrap().len(), 1);
+    assert_eq!(delta["sites"][0]["versions"].as_array().unwrap().len(), 1);
+    let audit = data(host.admin("GET", "/v1/admin/audit"), 200);
+    let events = audit["items"].as_array().unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e["action"] == "site.publish")
+            .count(),
+        3
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e["action"] == "release.delete")
+            .count(),
+        1
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| e["action"] == "release.prune" && e["actor"] == "system" && e["version"] == 1)
+    );
+    assert!(
+        events
+            .iter()
+            .all(|e| e["actor"] == "master" || e["action"] == "release.prune")
+    );
+    assert_eq!(data(host.admin("GET", "/v1/sites/app"), 200)["active"], 3);
+    check(host.admin("DELETE", "/v1/sites/app"), 204);
+    let removed = data(
+        host.admin("GET", "/v1/sync")
+            .query(&[("since", delta["cursor"].as_str().unwrap())]),
+        200,
+    );
+    assert_eq!(removed["deleted"]["sites"], json!(["app"]));
+    assert_eq!(removed["sites"], json!([]));
+}
+
+#[test]
+fn paginated_catalog_and_audit_resume_after_restart_and_filter_sensitive_data() {
+    let mut host = Host::start();
+    check(host.client.get(host.url("/v1/sync?since=bad")), 401);
+    check(host.client.get(host.url("/v1/admin/audit")), 401);
+    for path in [
+        "/v1/sync?limit=0",
+        "/v1/sync?since=bad",
+        "/v1/shares?limit=201",
+        "/v1/files?offset=-1",
+        "/v1/sites?limit=0",
+        "/v1/admin/devices?limit=0",
+        "/v1/admin/audit?before=0",
+        "/v1/admin/audit?from=-1",
+        "/v1/admin/audit?from=12&until=12",
+        "/v1/admin/audit?device=invalid",
+        "/v1/admin/audit?limit=201",
+    ] {
+        check(host.admin("GET", path), 400);
+    }
+    check(
+        host.admin("GET", "/v1/sync?since=0.00000000000000000000000000000000"),
+        410,
+    );
+    let initial = data(host.admin("GET", "/v1/sync?limit=1"), 200);
+    let file = |h: &Host| {
+        data(
+            h.admin("POST", "/v1/files").multipart(Form::new().part(
+                "file",
+                Part::bytes(b"payload".to_vec()).file_name("hidden-name.txt"),
+            )),
+            201,
+        )
+    };
+    let a = file(&host);
+    let b = file(&host);
+    let path = format!("/v1/files/{}", a["id"].as_str().unwrap());
+    let url = data(host.admin("POST", &format!("{path}/link")), 200)["url"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let list = data(host.admin("GET", "/v1/files"), 200);
+    for i in 0..2 {
+        assert_eq!(
+            data(
+                host.admin("GET", &format!("/v1/files?limit=1&offset={i}")),
+                200
+            ),
+            json!([list[i]])
+        );
+    }
+    let pull = |h: &Host, page: &Value, limit: u32| {
+        data(
+            h.admin("GET", &format!("/v1/sync?limit={limit}"))
+                .query(&[("since", page["cursor"].as_str().unwrap())]),
+            200,
+        )
+    };
+    let first = pull(&host, &initial, 1);
+    assert_eq!(first["files"][0]["url"], url);
+    assert_eq!(first["more"], true);
+    host.restart();
+    let second = pull(&host, &first, 10);
+    assert_eq!(second["more"], false);
+    assert_eq!(second["files"], list);
+    let audit = data(host.admin("GET", "/v1/admin/audit?limit=1"), 200);
+    let latest = &audit["items"][0];
+    assert_eq!(latest["action"], "file.link");
+    assert_eq!(latest["actor"], "master");
+    let ts = latest["createdAt"].as_i64().unwrap();
+    let same_time = data(
+        host.admin(
+            "GET",
+            &format!("/v1/admin/audit?from={ts}&until={}", ts + 1),
+        ),
+        200,
+    );
+    assert_eq!(same_time["items"][0], *latest);
+    let earlier_only = data(
+        host.admin("GET", &format!("/v1/admin/audit?until={ts}")),
+        200,
+    );
+    assert!(!earlier_only["items"].as_array().unwrap().contains(latest));
+    assert_eq!(latest["target"], a["id"]);
+    assert_eq!(audit["nextBefore"], latest["id"]);
+    check(host.admin("DELETE", &path), 204);
+    check(host.admin("DELETE", &path), 404);
+    let earlier = data(
+        host.admin(
+            "GET",
+            &format!("/v1/admin/audit?before={}", audit["nextBefore"]),
+        ),
+        200,
+    );
+    assert_eq!(earlier["items"].as_array().unwrap().len(), 2);
+    assert_eq!(earlier["items"][0]["target"], b["id"]);
+    assert!(earlier["nextBefore"].is_null());
+    let all = data(host.admin("GET", "/v1/admin/audit"), 200);
+    assert_eq!(all["items"].as_array().unwrap().len(), 4);
+    let raw = all.to_string();
+    for hidden in [
+        "hidden-name.txt",
+        "payload",
+        url.rsplit('/').next().unwrap(),
+        &host.token,
+    ] {
+        assert!(!raw.contains(hidden));
+    }
+    let removed = pull(&host, &second, 10);
+    assert_eq!(removed["deleted"]["files"], json!([a["id"]]));
+    assert_eq!(removed["files"], json!([]));
+    assert_eq!(pull(&host, &removed, 10)["cursor"], removed["cursor"]);
+}
+
+#[test]
+fn paired_content_writes_are_attributed_but_only_the_master_can_see_history() {
+    use ash_cloud_accounts::Accounts;
+    use ash_cloud_auth::{Credentials, Pairing, new_token};
+
+    // Issue a real grant before startup without opening a LAN listener.
+    let dir = tempfile::tempdir().unwrap();
+    let master = new_token();
+    fs::write(dir.path().join("admin.token"), &master).unwrap();
+    let grant = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let db = ash_cloud_storage::Db::open(&dir.path().join("cloud.sqlite3")).unwrap();
+            let accounts = Accounts::new(db, Credentials::new(master).unwrap());
+            let pairing = Pairing::new("ca".into(), "leaf".into());
+            let code = pairing.issue().unwrap().replace('-', "");
+            accounts.pair(&pairing, &code).await.unwrap()
+        });
+
+    let host = Host::in_dir(None, dir);
+    let as_device = |path: &str| host.client.get(host.url(path)).bearer_auth(&grant.token);
+    for path in [
+        "/v1/admin/audit",
+        "/v1/admin/maintenance",
+        "/v1/admin/invite",
+    ] {
+        check(as_device(path), 401);
+        check(
+            host.client
+                .post(host.url(path))
+                .bearer_auth(&grant.token)
+                .json(&json!({"action":"backup"})),
+            401,
+        );
+    }
+    check(as_device("/v1/sync?limit=1"), 200);
+    let body = Form::new().part("file", Part::bytes(vec![1]).file_name("secret.txt"));
+    let file = data(
+        host.client
+            .post(host.url("/v1/files"))
+            .bearer_auth(&grant.token)
+            .multipart(body),
+        201,
+    );
+    let devices = data(host.admin("GET", "/v1/admin/devices?limit=1"), 200);
+    assert_eq!(devices[0]["id"], grant.id);
+    check(
+        host.admin("DELETE", &format!("/v1/admin/devices/{}", grant.id)),
+        204,
+    );
+    check(as_device("/v1/sync?limit=1"), 401);
+    let log = data(
+        host.admin("GET", &format!("/v1/admin/audit?device={}", grant.id)),
+        200,
+    );
+    let events = log["items"].as_array().unwrap();
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0]["action"], "device.revoke");
+    assert_eq!(events[1]["action"], "file.upload");
+    assert_eq!(events[1]["actor"], "device");
+    assert_eq!(events[1]["deviceId"], grant.id);
+    assert_eq!(events[1]["target"], file["id"]);
+    assert_eq!(events[2]["action"], "device.pair");
+    assert!(!log.to_string().contains(&grant.token));
+}
+
+#[test]
+fn web_maintenance_checks_backs_up_and_restores_to_an_isolated_copy() {
+    let host = Host::start();
+    let path = "/v1/admin/maintenance";
+    let post = |body: Value| host.admin("POST", path).json(&body);
+    let run = |body: Value| {
+        check(post(body), 202);
+        for _ in 0..300 {
+            let state = data(host.admin("GET", path), 200);
+            if state["job"]["state"] != "running" {
+                return state;
+            }
+            sleep(Duration::from_millis(20));
+        }
+        panic!("Maintenance job did not finish");
+    };
+    let html = check(host.client.get(host.url("/")), 200);
+    assert!(
+        html.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .contains("default-src 'self'")
+    );
+    assert!(html.text().unwrap().contains("id=\"app\""));
+    check(post(json!({"action":"restore","id":"../other"})), 400);
+    check(post(json!({"action":"backup","path":"other"})), 422);
+    check(host.admin("POST", "/v1/admin/invite"), 404);
+    assert_eq!(
+        data(host.admin("GET", "/v1/admin/invite"), 200)["enabled"],
+        false
+    );
+    let first = run(json!({"action":"check"}));
+    assert_eq!(first["job"]["result"]["blobs"], 0);
+    let saved = run(json!({"action":"backup"}));
+    assert_eq!(saved["job"]["state"], "done");
+    let id = saved["job"]["result"]["id"].as_str().unwrap();
+    assert_eq!(saved["backups"][0]["id"], id);
+    assert!(!saved.to_string().contains(&host.token));
+    let file = Form::new().part("file", Part::bytes(vec![4, 5]).file_name("new.txt"));
+    check(host.admin("POST", "/v1/files").multipart(file), 201);
+    assert_eq!(
+        run(json!({"action":"verify","id":id}))["job"]["state"],
+        "done"
+    );
+    let restored = run(json!({"action":"restore","id":id}));
+    let copy = std::path::Path::new(restored["job"]["result"]["path"].as_str().unwrap());
+    assert!(copy.starts_with(host.dir.path().canonicalize().unwrap().join("web-restores")));
+    assert_eq!(
+        ash_cloud_storage::check(&copy.join("cloud.sqlite3"))
+            .unwrap()
+            .blobs,
+        0
+    );
+    assert_eq!(run(json!({"action":"check"}))["job"]["result"]["blobs"], 1);
+    let backup = host.dir.path().join("web-backups").join(id);
+    fs::write(backup.join("cloud.sqlite3"), b"damaged").unwrap();
+    assert_eq!(
+        run(json!({"action":"restore","id":id}))["job"]["state"],
+        "failed"
+    );
+    assert_eq!(
+        fs::read_dir(host.dir.path().join("web-restores"))
+            .unwrap()
+            .count(),
+        1
     );
 }

@@ -72,7 +72,7 @@ fn live(record: &Record, time: i64) -> Option<Metadata> {
         return None;
     }
     Some(Metadata {
-        version: record.version.clone()?,
+        version: record.validator()?,
         created: record.created,
         expires: record.expires,
     })
@@ -122,7 +122,7 @@ impl Change {
                     return Err(Error::MissingLifetime);
                 }
                 metadata.expires = expiry_for(ttl, time)?;
-                tx.set_share_expiry(id, metadata.expires)?;
+                metadata.version = tx.set_share_expiry(id, metadata.expires)?;
                 Ok(Outcome::Current(metadata))
             }
             Action::Publish {
@@ -139,7 +139,9 @@ impl Change {
                 }
                 let expiry = expiry_for(ttl, time)?;
                 let (created, expires) = if let (Some(record), Some(meta)) = (&current, existing) {
-                    if record.reader == reader && meta.version == digest(&snapshot.bytes) {
+                    if record.reader == reader
+                        && record.version.as_ref() == Some(&digest(&snapshot.bytes))
+                    {
                         return Ok(Outcome::Current(meta));
                     }
                     if record.kind.as_deref() != Some("pages")

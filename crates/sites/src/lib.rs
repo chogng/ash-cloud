@@ -172,6 +172,11 @@ pub async fn unpublish(db: &Db, name: String) -> storage::Result<()> {
     db.run(move |tx| tx.activate_site(&name, None, now()).map(|_| ()))
         .await
 }
+pub async fn delete_release(db: &Db, name: String, version: i64) -> storage::Result<()> {
+    db.run(move |tx| tx.delete_release(&name, version, now()))
+        .await
+}
+
 pub async fn remove(db: &Db, host: impl Host, name: String) -> storage::Result<()> {
     db.run(move |tx| {
         let port = tx.delete_site(&name)?;

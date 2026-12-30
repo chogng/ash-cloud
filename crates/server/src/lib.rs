@@ -1,5 +1,6 @@
 //! In-process Ash Cloud server. Only startup and local lifecycle state are public.
 mod admin;
+pub mod backup;
 mod http;
 mod runtime;
 use ash_cloud_storage as storage;
@@ -17,6 +18,7 @@ use ash_cloud_protocol::{InvalidLifetime, MAX_UPLOAD, MIB};
 #[derive(Clone)]
 struct App {
     db: Db,
+    maintenance: Arc<admin::maintenance::Maintenance>,
     network: Arc<runtime::Network>,
     accounts: Accounts,
     limits: Arc<WriteLimits>,

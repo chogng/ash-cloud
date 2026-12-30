@@ -38,7 +38,7 @@ Open **Settings → Ash Cloud** in Ash Desktop on the same LAN. Select **Pair wi
 - `start` runs in the foreground. Use `start --lan 192.168.1.10` in an OS service manager if the host must restart unattended. Use the same account and data directory. Run one instance per data directory.
 - To choose a specific interface, use `up --lan 192.168.1.10`. Use `up --local` or `start` for loopback only. The `ASH_CLOUD_LAN` environment variable also selects an address. To change the port, pass `--port 8976` on startup and on local upload, share and publish commands. The following port is reserved for private chat links.
 - Default data lives under `~/.local/share/ash-cloud` on Unix (`$XDG_DATA_HOME/ash-cloud` if set) and `%LOCALAPPDATA%\Ash Cloud` on Windows. Use `--data-dir` or `ASH_CLOUD_DATA` to override it for every command. Keep this directory private, outside any published content.
-- Open [the local console](http://127.0.0.1:8876/) on the host and enter the output of `token`. The tab keeps it in session storage. Sign out on shared computers. The address in the header opens connection details.
+- Open [the local console](http://127.0.0.1:8876/) on the host and enter the output of `token`. The optional sign-in preference keeps the key in tab session storage. The browser signs out after 30 idle minutes by default. Change this in **系统设置**. Open **概览 → 连接信息** for client settings.
 
 ## Connect another device
 
@@ -97,23 +97,45 @@ The CLI works on the server and contacts its loopback API directly. It reads the
 The management page supports the same operations, plus expiration edits, revocation, private downloads, version history, rollback, unpublishing and deletion. Use `--ttl 0` for a permanent link. The default is seven days. Recipients can retain downloaded copies after access ends.
 
 - **Share** handles Markdown notes, immutable chat snapshots and sandboxed Ash HTML exports. The existing Ash v1 client supplies a per-link owner credential. Any reachable LAN client can create a new snapshot using the Ash protocol. The server limits non-admin writes to 60 per minute per source IP and limits the combined size of live snapshots to 512 MiB. Duplicate snapshots count once per link toward that limit. Identical bodies share one stored copy until the last reference is released. Chat and note JSON are limited to 1 MiB, chat to 2,000 messages, and HTML exports to 64 pages and 4 MiB. Expiry is checked on reads and an automatic cleanup runs every minute.
-- **Sites** serves static output including JavaScript. Build locally and inspect the output for secrets. Publish a single HTML file or a directory containing `index.html`. The CLI skips dotfiles and `node_modules`, rejects links and special files, and requires `--update` to overwrite an existing deployment. Each site uses its own origin and a stable port starting at 18080. Anyone on the trusted network who can reach the site can read its assets. A publish replaces the entire manifest in one transaction, retaining earlier versions. SHA-256 deduplication saves disk space. Each upload sends the full build. SPA mode falls back to the index on HTML navigation. Server execution and service workers are disabled.
+- **Sites** serves static output including JavaScript. Build locally and inspect the output for secrets. Publish a single HTML file or a directory containing `index.html`. The CLI skips dotfiles and `node_modules`, rejects links and special files, and requires `--update` to overwrite an existing deployment. Each site uses its own origin and a stable port starting at 18080. Anyone on the trusted network who can reach the site can read its assets. A publish replaces the entire manifest in one transaction, retaining earlier versions according to the configured policy. SHA-256 deduplication saves disk space. Each upload sends the full build. SPA mode falls back to the index on HTML navigation. Server execution and service workers are disabled.
 - **Files** stores private downloads until a link is created. Creating another link invalidates its predecessor. Downloads are served as attachments. One upload or site build is limited to 64 MiB. A site accepts up to 2,048 files.
 
 ## Manage this installation
 
-On the host, sign in to the [local console](http://127.0.0.1:8876/) with the original admin key and open **设备**. The page shows storage use, migration history, device names, pairing times and recent activity. Last access is recorded at most once per minute. The CLI finds the current port from the selected data directory. Replace `DEVICE_ID` with a complete 32-character ID from the device list.
+On the host, sign in to the [local console](http://127.0.0.1:8876/) with the original admin key and open **设备管理**. You can generate or replace a one-time pairing QR and code when LAN mode is enabled. Open **数据库** for health checks, migration history, storage and backups. Use **系统设置** to cancel an unused code. Last access is recorded at most once per minute. The CLI finds the current port from the selected data directory. Replace `DEVICE_ID` with a complete 32-character ID from the device list.
 
 ```sh
 ./ash-cloud admin status
 ./ash-cloud admin devices
+./ash-cloud admin audit --limit 25
+./ash-cloud admin audit --device DEVICE_ID
 ./ash-cloud admin rename DEVICE_ID "Studio laptop"
 ./ash-cloud admin revoke DEVICE_ID
 ```
 
 Revocation blocks future management requests from that device. Existing links, downloaded files, separate per-link credentials and other devices remain usable. Pair the device again to grant new access. The list never includes token verifiers or bearer tokens.
 
-`./ash-cloud admin check` works before or after an upgrade, including while stopped. It opens the existing SQLite database read-only, reports pending migrations, checks SQLite integrity and foreign keys, and verifies the digest of every Share body and file or site blob. It may take time on large installations. The command exits unsuccessfully on a missing database or a failed check. It does not apply migrations, change credentials or repair data.
+`./ash-cloud admin check` works before or after an upgrade, including while stopped. It opens the existing SQLite database read-only, reports pending migrations, checks SQLite integrity, foreign keys and the actual schema including triggers and indexes, and verifies every content digest. It also checks for unreferenced bodies, inconsistent storage totals, invalid ports, incomplete releases and invalid link states. It may take time on large installations. The command exits unsuccessfully on a missing database or a failed check. It does not apply migrations, change credentials or repair data.
+
+### Operation history
+
+**操作审计** shows the latest 10,000 committed operations, newest first. Choose **操作记录** on a device to see its activity. The filter includes actions by that device and its own pairing, rename and revocation events. You can still query a revoked ID. Use `admin audit --before ID` with the previous page's `nextBefore` and repeat any device filter. The CLI defaults to 50 records per page.
+
+History begins at the upgrade. It covers device and storage policy changes, share changes, file uploads, links, deletions, site releases and automatic cleanup. Each item contains a time, actor category, public device ID when applicable, action, target and optional release version. Private share targets are omitted. The log excludes credentials, URLs, file names, titles and bodies. Reads, failed requests and offline operations are outside its scope. Restoring a backup also restores its history.
+
+### Storage policy
+
+Open **系统设置 → 存储与清理策略** on the local console with the original admin key. The CLI offers the same settings. Omitted options keep their existing values.
+
+```sh
+./ash-cloud admin policy --limit-mib 10240 --reserve-mib 256
+./ash-cloud admin policy --keep-versions 0 --max-age-days 0
+```
+
+- The default budget covers 10 GiB of deduplicated payloads across Share, Sites and Files. The 512 MiB live-link Share quota still applies independently. The server checks for the incoming payload size plus 256 MiB of free disk space before staging an upload. SQLite indexes, free pages, the WAL, backups and other processes also use disk space. Monitor actual free space in `admin status`.
+- An upload that would increase usage beyond the budget or fail the disk check returns HTTP 507. Lowering the limit preserves existing data. Deletion and link revocation remain available.
+- Both retention rules default to 0 (disabled). A positive version count keeps the N newest releases per site. A positive age in days expires older releases based on publication time. Exceeding either rule permanently removes an inactive version on publish or during the minute cleanup, including at startup. Automatic cleanup always protects the active and newest releases, including after rollback. Make a backup before enabling retention.
+- Under **站点管理 → 历史版本**, delete individual inactive releases or restore one. A file or asset is collected only after its last reference disappears. Version numbers increase even after deleting the newest release.
 
 ## HTTP endpoints
 
@@ -122,7 +144,12 @@ All management calls for Sites, Files, `GET /v1/info`, `GET /v1/sync` and `GET /
 | Method and path | Behavior |
 | --- | --- |
 | `GET /v1/sync` | Pull a consistent `{shares, sites, files}` catalog. Send the previous `ETag` as `If-None-Match` for a 304 response when unchanged. Private chats are excluded. |
+| `GET /v1/sync?limit=100` or `GET /v1/sync?since=CURSOR&limit=100` | Start or continue a paginated catalog pull. See [Incremental pulls](#incremental-pulls). |
+| `GET /v1/admin/audit` | Loopback and original admin key only. Optional `limit`, exclusive `before` ID, full `device` ID and time bounds `from` (inclusive) and `until` (exclusive) in Unix milliseconds. Returns `{items, nextBefore}` with a null continuation at the end. |
+| `GET / POST / DELETE /v1/admin/invite` | Loopback master only. Check availability, generate a one-use code with QR modules, or invalidate the pending invitation. |
+| `GET / POST /v1/admin/maintenance` | Loopback master only. GET returns the most recent job and web backups. POST accepts JSON with `action` set to `check`, `backup`, `verify` or `restore`. The last two require a listed backup `id`. A 202 starts a background job. |
 | `GET /v1/admin/status` | Loopback and original admin key only. Returns schema version, ordered migration history, storage use and counts. |
+| `PATCH /v1/admin/policy` | Same local access. Send any of `limitMiB`, `reserveMiB`, `keepVersions` or `maxAgeDays` as integers. GET status includes the current policy. |
 | `GET /v1/admin/devices` | Same local access. Lists public device IDs, labels, creation and last-use timestamps. |
 | `PATCH /v1/admin/devices/{id}` | Same local access. Send `{"label":"Studio laptop"}` with 1 to 64 characters. |
 | `DELETE /v1/admin/devices/{id}` | Same local access. Revokes one credential. Returns 204 or 404 for an unknown ID. |
@@ -131,7 +158,7 @@ All management calls for Sites, Files, `GET /v1/info`, `GET /v1/sync` and `GET /
 | `POST /v1/pair` | LAN HTTPS only. Redeems the verified code once, issuing an independent device token and public `deviceId`. |
 | `GET /health` | 204 with `X-Ash-Share-Protocol: 1`. The adjacent private port also returns `X-Ash-Share-Mode: private`. |
 | `PUT /v1/shares/{id}?ttl=seconds` | Ash v1 owner bearer and HTML page array or `application/vnd.ash.chat+json`. The console and CLI also accept `application/vnd.ash.note+json` with title and text. |
-| `GET / PATCH / DELETE /v1/shares/{id}` | Inspect, change TTL, or revoke. Send the current version in `If-Match` for updates and TTL changes. |
+| `GET / PATCH / DELETE /v1/shares/{id}` | Inspect, change TTL, or revoke. Send the latest opaque `version` in `If-Match` for updates and TTL changes. Save the new value after every edit. On 409 refresh before retrying. |
 | `GET /s/{id}/` | Read a web snapshot. A second path component selects an HTML subpage. |
 | `GET /v1/read/{id}` | Private listener only. Requires a reader bearer matching the independent `X-Ash-Share-Reader` used at creation. |
 | `GET / POST /v1/files` | List or upload a single multipart file. |
@@ -141,20 +168,47 @@ All management calls for Sites, Files, `GET /v1/info`, `GET /v1/sync` and `GET /
 | `GET /v1/sites` | List deployments and active versions. |
 | `PUT /v1/sites/{name}?spa=true` | Multipart upload. Set each field name to its relative path, for example `assets/main.js`. Use `If-Match` with the active revision, or 0 when inactive. |
 | `GET / DELETE /v1/sites/{name}` | Inspect version history or delete all versions. |
+| `DELETE /v1/sites/{name}/versions/{version}` | Delete an inactive release. An active release returns 409. |
 | `POST /v1/sites/{name}/rollback/{version}` | Make the specified version active. |
 | `POST /v1/sites/{name}/unpublish` | Disable serving while preserving history. |
 
+The share, site, file and device list endpoints accept `?limit=100&offset=0`. They still return arrays. Omit both parameters for the full list. A site includes its full release history even at a page boundary. The HTTP page size defaults to 100 when paging and accepts 1–200.
+
+### Incremental pulls
+
+1. Check `syncPageLimit` in `/v1/info` for support. Start with an empty catalog and request `GET /v1/sync?limit=100`. Alternatively take the full catalog and its `X-Ash-Sync-Cursor` header from a 200 response or reuse the matching cached catalog on a 304.
+2. Each paged response contains `shares`, `sites`, `files`, `deleted`, `cursor` and `more`. Remove keys listed in the corresponding arrays under `deleted`. Replace or insert each returned object by share ID, site name or file ID. A page may contain fewer items than requested because multiple changes to the same key resolve to the current state.
+3. While `more` is true, pass the URL-encoded cursor as `since` on the next request. Save the resulting catalog and cursor together. Reuse the last cursor on future refreshes. An idle pull returns empty arrays. Expired shares appear as deletions and expired file links as file updates.
+4. After a 410, discard the cursor and rebuild from an empty catalog. This can happen after 50,000 newer changes, an origin change or a restore onto a different history. A malformed cursor returns 400. Every page requires a valid credential.
+
 ## Backup and updates
 
-Stop the process before copying the **whole data directory** to protected storage. SQLite contains the files, site bytes, versions, share content and metadata. Keep its WAL and sidecar files with it. The directory also contains the private CA key and admin token. To restore, stop the service, restore the directory with owner-only access, and start with the same address and ports. Do not start multiple processes on the same directory. Deleting `admin.token` while stopped causes the next start to generate a new key and invalidate all paired device credentials.
+**数据库** manages web snapshots in `web-backups/` under the selected data directory. Only one console job runs at a time. GET the maintenance status until the job ends. The last job report is kept in memory until another job or restart. A restore verifies its source and creates a separate installation under `web-restores/`. Record the returned directory, stop the original service and point `--data-dir` at the new installation to switch. Protect these directories and copy important backups to separate storage. CLI snapshots and scheduled retention remain independent.
 
-Fresh installations start at schema v1. Databases created before this baseline are incompatible. Keep their directories intact and select a fresh directory with `--data-dir` or `ASH_CLOUD_DATA`. Use that directory for all subsequent commands. Each fresh installation has its own CA and credentials.
+A manual backup works while running or stopped. Choose a new private directory outside any published content. Snapshots contain the admin token, all content, device credentials and, when present, the CA key and certificate. Treat them as secrets. Store them on a protected volume with enough free space for the complete database.
+
+```sh
+./ash-cloud admin backup ./private-snapshots/before-upgrade
+./ash-cloud admin verify-backup ./private-snapshots/before-upgrade
+./ash-cloud admin restore ./private-snapshots/before-upgrade --data-dir ./restored
+./ash-cloud admin check --data-dir ./restored
+```
+
+The snapshot includes committed WAL data. Verification checks its file manifest, credential formats, CA key pairing, schema, consistency and content digests. Restore verifies again before publishing the new directory. The destination must not already exist. To switch installations, stop the original process and use the restored directory on every subsequent command with the original address and ports. Review device and link access after restoring an older snapshot, as it can undo later revocations. Never start an instance directly in a backup directory.
+
+For automatic daily backups set `ASH_CLOUD_BACKUP_DIR` to a dedicated private directory in the environment of `up` or `start`. The server checks at startup and hourly, creates at most one managed snapshot per UTC day and keeps the seven newest for that admin key. Manual backups are separate. Failures are reported on stderr or in `service.log` and retried on the next check. Automatic backups are disabled by default.
+
+Before upgrading, stop the service, make and verify a backup, and run the new binary's `admin check`. A stopped full-directory copy including WAL sidecars is also supported. The first start applies pending migrations through schema v5. Databases from before the v1 migration ledger are incompatible. Keep those directories intact and select a fresh empty directory with `--data-dir` or `ASH_CLOUD_DATA`. Each fresh installation has its own CA and credentials.
+
+After large deletions, SQLite can reuse free pages. To shrink the file, back up first, stop the service and run `./ash-cloud admin vacuum` with ample temporary disk space. It verifies integrity before and after compaction. Deleting `admin.token` while stopped causes the next start to generate a new key and invalidate all paired device credentials.
 
 A fresh server certificate is issued at each LAN start using the persistent local CA. Restart at least annually to renew it.
 
 ## Build from source
 
 The [workspace architecture](docs/architecture.md) separates nine Rust libraries from the single CLI. Console assets in `admin/` and SQL in `migrations/` are compiled into the executable. The release tooling and target definitions live in `deploy/`.
+
+For frontend development, use Node.js 22 or newer, then run `npm ci --prefix admin` and `npm run build --prefix admin` before rebuilding Rust. Commit the generated `admin/dist/app.js` with the React and TypeScript sources. The build type-checks the console and tests cursor handling. Normal Cargo builds and installed binaries use the embedded assets without Node.js.
 
 A current stable Rust toolchain, a native C toolchain and CMake are required. On Windows use a Visual Studio developer shell with the C++ build tools and Windows SDK. Run `cargo build --release --locked` or `cargo install --path . --locked`. The checkout launcher `./ash-cloud build` builds the native executable on Unix.
 
@@ -181,6 +235,7 @@ cargo build --locked --release
 python3 scripts/smoke.py target/release/ash-cloud
 ASH_CLOUD_TEST_LAN="$(ipconfig getifaddr en0)" cargo test --locked --test service -- --include-ignored
 ./scripts/check-ash.sh
+node scripts/check-sync.mjs
 node scripts/check-pairing.mjs
 ```
 

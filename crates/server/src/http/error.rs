@@ -32,6 +32,15 @@ impl IntoResponse for ApiError {
 }
 impl From<ash_cloud_storage::Error> for ApiError {
     fn from(error: ash_cloud_storage::Error) -> Self {
+        if matches!(error, ash_cloud_storage::Error::ActiveRelease) {
+            return Self(StatusCode::CONFLICT, "Cannot delete the active release");
+        }
+        if matches!(error, ash_cloud_storage::Error::Full) {
+            return Self(
+                StatusCode::INSUFFICIENT_STORAGE,
+                "Storage quota or disk reserve reached",
+            );
+        }
         if matches!(error, ash_cloud_storage::Error::Missing) {
             return Self::missing();
         }

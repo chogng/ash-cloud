@@ -1,5 +1,5 @@
 use crate::{Result, Tx, require_changed};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 pub struct Device {
     pub id: String,
@@ -10,20 +10,23 @@ pub struct Device {
 
 impl Tx<'_> {
     pub fn pair_device(&self, verifier: &str, time: i64) -> Result<String> {
-        Ok(self.conn.query_row(
+        let id: String = self.conn.query_row(
             "INSERT INTO devices(hash,created) VALUES(?1,?2) RETURNING id",
             params![verifier, time],
             |row| row.get(0),
-        )?)
+        )?;
+        self.audit_as(&crate::Actor::Pairing, "device.pair", Some(&id), None)?;
+        Ok(id)
     }
 
-    pub fn device_authorized(&self, verifier: &str, time: i64) -> Result<bool> {
-        let valid = self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM devices WHERE hash=?1)",
-            [verifier],
-            |row| row.get::<_, bool>(0),
-        )?;
-        if valid {
+    pub fn device_authorized(&self, verifier: &str, time: i64) -> Result<Option<String>> {
+        let id = self
+            .conn
+            .query_row("SELECT id FROM devices WHERE hash=?1", [verifier], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        if id.is_some() {
             // Avoid a database write for every authenticated request.
             self.conn.execute(
                 "UPDATE devices SET last_seen=?1 WHERE hash=?2
@@ -31,15 +34,23 @@ impl Tx<'_> {
                 params![time, verifier],
             )?;
         }
-        Ok(valid)
+        Ok(id)
     }
 
     pub fn devices(&self) -> Result<Vec<Device>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id,label,created,last_seen FROM devices ORDER BY created DESC,id")?;
+        self.select_devices(crate::Selection::All)
+    }
+
+    pub fn select_devices(&self, selection: crate::Selection<'_>) -> Result<Vec<Device>> {
+        let (sql, args) = selection.query(
+            "SELECT id,label,created,last_seen FROM devices WHERE 1",
+            "id",
+            "created DESC,id",
+            vec![],
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
         Ok(stmt
-            .query_map([], |r| {
+            .query_map(rusqlite::params_from_iter(args), |r| {
                 Ok(Device {
                     id: r.get(0)?,
                     label: r.get(1)?,
@@ -54,10 +65,12 @@ impl Tx<'_> {
         require_changed(self.conn.execute(
             "UPDATE devices SET label=?1 WHERE id=?2",
             params![label, id],
-        )?)
+        )?)?;
+        self.audit("device.rename", Some(id), None)
     }
 
     pub fn revoke_device(&self, id: &str) -> Result<()> {
-        require_changed(self.conn.execute("DELETE FROM devices WHERE id=?1", [id])?)
+        require_changed(self.conn.execute("DELETE FROM devices WHERE id=?1", [id])?)?;
+        self.audit("device.revoke", Some(id), None)
     }
 }

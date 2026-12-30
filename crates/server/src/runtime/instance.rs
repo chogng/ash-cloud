@@ -13,6 +13,10 @@ use uuid::Uuid;
 const STATE: &str = "running.json";
 
 pub fn prepare(dir: &Path) -> Result<()> {
+    anyhow::ensure!(
+        !dir.join(crate::backup::MANIFEST).try_exists()?,
+        "Restore this backup into a new data directory before starting"
+    );
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {

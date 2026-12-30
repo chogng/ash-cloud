@@ -15,26 +15,18 @@ async fn index() -> impl IntoResponse {
         Html(include_str!("../../../../admin/index.html")),
     )
 }
-// Compile a fixed list of assets into the binary. No filesystem fallback.
-macro_rules! script {
-    ($name:literal) => {
-        get(|| async {
-            (
-                [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-                include_str!(concat!("../../../../admin/", $name)),
-            )
-        })
-    };
-}
-
 pub(super) fn routes() -> Router<App> {
     Router::new()
         .route("/", get(index))
-        .route("/app.js", script!("app.js"))
-        .route("/api.js", script!("api.js"))
-        .route("/ui.js", script!("ui.js"))
-        .route("/content.js", script!("content.js"))
-        .route("/devices.js", script!("devices.js"))
+        .route(
+            "/app.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../../../../admin/dist/app.js"),
+                )
+            }),
+        )
         .route(
             "/style.css",
             get(|| async {

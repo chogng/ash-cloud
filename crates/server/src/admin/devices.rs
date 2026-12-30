@@ -25,8 +25,12 @@ pub(super) fn routes() -> Router<App> {
         .route("/v1/admin/devices/{id}", patch(rename).delete(revoke))
 }
 
-async fn list(State(app): State<App>) -> Result<Json<Vec<Value>>> {
-    let devices = app.accounts.devices().await?;
+async fn list(
+    State(app): State<App>,
+    axum::extract::Query(page): axum::extract::Query<crate::http::ListQuery>,
+) -> Result<Json<Vec<Value>>> {
+    let selection = page.selection()?;
+    let devices = app.db.run(move |tx| tx.select_devices(selection)).await?;
     Ok(Json(
         devices
             .into_iter()
