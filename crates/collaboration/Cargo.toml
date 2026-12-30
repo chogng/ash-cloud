@@ -13,7 +13,7 @@ tokio = { workspace = true, features = ["process"] }
 subtle = "2"
 url = "2"
 # Keep the room, channel, call and LiveKit contracts on the same Ash release.
-ash-collab = { git = "https://github.com/chogng/ash.git", rev = "12b76b3a865e6c11763e801035943e909474d8d9" }
-call = { package = "ash-call", git = "https://github.com/chogng/ash.git", rev = "12b76b3a865e6c11763e801035943e909474d8d9" }
-livekit-api = { package = "ash-livekit-api", git = "https://github.com/chogng/ash.git", rev = "12b76b3a865e6c11763e801035943e909474d8d9" }
-ash-secrets = { git = "https://github.com/chogng/ash.git", rev = "12b76b3a865e6c11763e801035943e909474d8d9" }
+ash-collab = { git = "https://github.com/chogng/ash.git", rev = "abfdf23670801322c92afa5b35d7bb8d9748a79f" }
+call = { package = "ash-call", git = "https://github.com/chogng/ash.git", rev = "abfdf23670801322c92afa5b35d7bb8d9748a79f" }
+livekit-api = { package = "ash-livekit-api", git = "https://github.com/chogng/ash.git", rev = "abfdf23670801322c92afa5b35d7bb8d9748a79f" }
+ash-secrets = { git = "https://github.com/chogng/ash.git", rev = "abfdf23670801322c92afa5b35d7bb8d9748a79f" }

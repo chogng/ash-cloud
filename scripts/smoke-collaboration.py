@@ -3,6 +3,7 @@
 import argparse
 import array
 import asyncio
+import base64
 import json
 import math
 import os
@@ -53,6 +54,21 @@ def request(number, path, key, body=None, expected=200):
     with response:
         assert response.status == expected, (path, response.status)
         return json.load(response)
+
+
+def check_grants(join, sources):
+    # Inspect the wire format of our own test tickets. LiveKit validates them on join.
+    payload = join["participantToken"].split(".")[1]
+    claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    assert claims["sub"] == join["participantId"]
+    video = claims["video"]
+    assert video["room"] == join["call"]["mediaRoom"]
+    assert video["roomJoin"] is True and video["canSubscribe"] is True
+    # An omitted grant can inherit a permissive SDK default.
+    assert video["canPublish"] is bool(sources)
+    assert set(video.get("canPublishSources", [])) == sources
+    assert video["canPublishData"] is False
+    assert video["canUpdateOwnMetadata"] is False
 
 
 async def audio(first, second):
@@ -144,6 +160,8 @@ def smoke(args, root):
         first = request(cloud, "calls/join", owner, {"deviceId": "desktop"})
         second = request(cloud, "calls/join", bob, {"deviceId": "laptop"})
         assert second["participantToken"] and second["microphone"]
+        for participant in (first, second):
+            check_grants(participant, {"microphone", "screen_share"})
         if args.audio:
             asyncio.run(audio(first, second))
             print("Passed two-client audio delivery")
@@ -152,7 +170,9 @@ def smoke(args, root):
             "memberId": second["member"]["id"], "role": "listener"
         })
         assert changed["mediaRoom"] != room["mediaRoom"]
-        assert not request(cloud, "calls/join", bob, {"deviceId": "laptop"})["microphone"]
+        listener = request(cloud, "calls/join", bob, {"deviceId": "laptop"})
+        assert not listener["microphone"]
+        check_grants(listener, set())
         ended = request(cloud, "calls/end", owner, {"operationId": "end", "revision": changed["revision"]})
         assert ended["mediaState"]["state"] == "closed"
     finally:
