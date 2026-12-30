@@ -8,12 +8,12 @@ scratch="$(mktemp -d)"
 pid=''
 cleanup() {
     if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
-    rm -rf "$scratch"
+    rm -r -- "$scratch"
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 port="${ASH_TEST_PORT:-17626}"
-target/debug/ash-cloud start --port "$port" --data-dir "$scratch" > "$scratch/server.log" 2>&1 &
+env -u ASH_CLOUD_LAN target/debug/ash-cloud start --port "$port" --data-dir "$scratch" > "$scratch/server.log" 2>&1 &
 pid=$!
 export ASH_SHARE_TEST_ORIGIN="http://127.0.0.1:$port"
 for i in {1..100}; do

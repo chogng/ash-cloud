@@ -123,18 +123,32 @@ pub(crate) async fn serve(
     }
 }
 
+async fn shutdown_signal() {
+    let interrupt = async {
+        // Windows background processes may have no attached console.
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(unix)]
+    if let Ok(mut signal) =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+    {
+        tokio::select! {
+            _ = interrupt => {},
+            _ = signal.recv() => {},
+        }
+        return;
+    }
+    interrupt.await;
+}
+
 pub async fn start(dir: &Path, lan: Option<Ipv4Addr>, port: u16) -> Result<()> {
     ensure!((1024..65535).contains(&port), "Invalid port");
     if let Some(ip) = lan {
         ensure!(ip.is_private(), "Use a specific private LAN IPv4 address")
     }
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.recursive(true).create(dir)?;
+    crate::control::prepare(dir)?;
     let lock = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -199,13 +213,30 @@ pub async fn start(dir: &Path, lan: Option<Ipv4Addr>, port: u16) -> Result<()> {
         app.origin(port + 1),
         token_path.display()
     );
+    let discovery = lan.map(|ip| {
+        tokio::spawn(async move {
+            if let Err(error) = crate::discovery::listen(ip, port).await {
+                eprintln!(
+                    "LAN discovery unavailable ({error}). Enter the HTTPS address in Ash manually."
+                );
+            }
+        })
+    });
+    let running = crate::control::Running::register(dir, port, lan)?;
+    let stopping = running.wait_for_stop();
+    let signal = shutdown_signal();
+    tokio::pin!(stopping, signal);
     let mut cleanup = tokio::time::interval(Duration::from_secs(60));
     loop {
         tokio::select! {
-            _=tokio::signal::ctrl_c()=>break,
+            _= &mut signal => break,
+            _= &mut stopping => break,
             Some(status)=servers.join_next()=> {status??; anyhow::bail!("Listener stopped unexpectedly")},
             _=cleanup.tick()=>{if app.db.clean().await.is_err(){eprintln!("Automatic cleanup failed")}}
         }
+    }
+    if let Some(task) = discovery {
+        task.abort();
     }
     for h in handles {
         h.graceful_shutdown(Some(Duration::from_secs(5)))

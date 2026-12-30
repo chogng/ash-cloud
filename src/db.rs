@@ -52,7 +52,8 @@ impl Db {
     pub async fn clean(&self) -> Result<()> {
         self.run(|tx| {
             let time=now();
-            tx.execute("UPDATE shares SET version=NULL,content=NULL,title=NULL,kind=NULL,reader=NULL,expires=NULL WHERE expires<=?1",[time])?;
+            tx.execute("UPDATE shares SET version=NULL,content=NULL,title=NULL,kind=NULL,reader=NULL,expires=NULL
+             WHERE expires<=?1",[time])?;
             tx.execute("DELETE FROM shares WHERE version IS NULL AND deadline<=?1",[time])?;
             tx.execute("UPDATE files SET link=NULL,expires=NULL WHERE expires<=?1",[time])?;
             Ok(())
@@ -69,6 +70,11 @@ pub fn store(tx: &Transaction<'_>, hash: &str, data: &[u8]) -> Result<()> {
 }
 
 pub fn collect(tx: &Transaction<'_>) -> Result<()> {
-    tx.execute("DELETE FROM blobs WHERE NOT EXISTS (SELECT 1 FROM files WHERE files.hash=blobs.hash) AND NOT EXISTS (SELECT 1 FROM assets WHERE assets.hash=blobs.hash)",[])?;
+    tx.execute(
+        "DELETE FROM blobs
+             WHERE NOT EXISTS (SELECT 1 FROM files WHERE files.hash=blobs.hash)
+             AND NOT EXISTS (SELECT 1 FROM assets WHERE assets.hash=blobs.hash)",
+        [],
+    )?;
     Ok(())
 }

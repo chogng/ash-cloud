@@ -64,26 +64,41 @@ async fn upload(State(app): State<App>, mut data: Multipart) -> Result<impl Into
 
 async fn list(State(app): State<App>) -> Result<Json<Vec<Value>>> {
     let base = app.url("/f/");
-    app.db.run(move|tx|{
-        let mut statement=tx.prepare("SELECT id,name,length(bytes),created,link,expires,files.hash FROM files JOIN blobs USING(hash) ORDER BY created DESC")?;
-        let rows=statement.query_map([], |r| {
-            let key:Option<String>=r.get(4)?;
-            let expires:Option<i64>=r.get(5)?;
-            let url=key.filter(|_|expires.is_none_or(|t|t>now())).map(|k|format!("{base}{k}"));
-            Ok(json!({"id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"bytes":r.get::<_,i64>(2)?,"createdAt":r.get::<_,i64>(3)?,"url":url,"expiresAt":expires,"sha256":r.get::<_,String>(6)?}))
-        })?;
-        Ok(Json(rows.collect::<rusqlite::Result<_>>()?))
-    }).await
+    app.db
+        .run(move |tx| {
+            let mut statement = tx.prepare(
+                "SELECT id,name,length(bytes),created,link,expires,files.hash
+             FROM files JOIN blobs USING(hash) ORDER BY created DESC",
+            )?;
+            let rows = statement.query_map([], |r| {
+                let key: Option<String> = r.get(4)?;
+                let expires: Option<i64> = r.get(5)?;
+                let url = key
+                    .filter(|_| expires.is_none_or(|t| t > now()))
+                    .map(|k| format!("{base}{k}"));
+                Ok(json!({
+                    "id":r.get::<_,String>(0)?, "name":r.get::<_,String>(1)?,
+                    "bytes":r.get::<_,i64>(2)?, "createdAt":r.get::<_,i64>(3)?,
+                    "url":url, "expiresAt":expires, "sha256":r.get::<_,String>(6)?
+                }))
+            })?;
+            Ok(Json(rows.collect::<rusqlite::Result<_>>()?))
+        })
+        .await
 }
 
 fn file(tx: &Transaction<'_>, key: &str, by_link: bool) -> Result<Response> {
     let query = if by_link {
         "SELECT name,bytes FROM files JOIN blobs USING(hash) WHERE link=?1 AND (expires IS NULL OR expires>?2)"
     } else {
-        "SELECT name,bytes FROM files JOIN blobs USING(hash) WHERE id=?1 AND ?2>0"
+        "SELECT name,bytes FROM files JOIN blobs USING(hash) WHERE id=?1"
     };
-    let (name, bytes): (String, Vec<u8>) =
-        tx.query_row(query, params![key, now()], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let row = |r: &rusqlite::Row<'_>| Ok((r.get(0)?, r.get(1)?));
+    let (name, bytes): (String, Vec<u8>) = if by_link {
+        tx.query_row(query, params![key, now()], row)?
+    } else {
+        tx.query_row(query, [key], row)?
+    };
     let disposition = format!(
         "attachment; filename*=UTF-8''{}",
         utf8_percent_encode(&name, NON_ALPHANUMERIC)

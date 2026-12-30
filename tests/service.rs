@@ -12,6 +12,10 @@ use std::{
 };
 use uuid::Uuid;
 
+// The restart test must reclaim its published port before another loopback
+// installation can allocate that same port to a different site.
+static LOOPBACK_SITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 struct Host {
     child: Child,
     dir: tempfile::TempDir,
@@ -278,6 +282,7 @@ fn files_are_private_and_links_can_expire_rotate_and_revoke() {
 
 #[test]
 fn sites_commit_atomically_recover_and_rollback() {
+    let _sites = LOOPBACK_SITES.lock().unwrap();
     let mut host = Host::start();
     check(host.client.put(host.url("/v1/sites/app")), 401);
     let first = data(host.deploy("first"), 201);
@@ -373,4 +378,98 @@ fn lan_https_uses_one_persistent_trust_root() {
     check(client.get(address), 200);
     check(client.delete(&path).bearer_auth(&host.token), 204);
     check(client.get(file_url), 404);
+}
+
+#[test]
+fn cli_publishes_build_directory_text_and_files_without_exposing_admin_credentials() {
+    let _sites = LOOPBACK_SITES.lock().unwrap();
+    let host = Host::start();
+    let root = host.dir.path().join("dist");
+    let assets = root.join("assets");
+    fs::create_dir_all(&assets).unwrap();
+    fs::write(
+        root.join("index.html"),
+        "<script src='/assets/a.js'></script>",
+    )
+    .unwrap();
+    fs::write(assets.join("a.js"), "console.log('OK')").unwrap();
+    fs::write(root.join(".env"), "DO NOT PUBLISH").unwrap();
+    let note = host.dir.path().join("note.md");
+    fs::write(&note, "**A note**").unwrap();
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_ash-cloud"))
+            .arg("--port")
+            .arg(host.port.to_string())
+            .arg("--data-dir")
+            .arg(host.dir.path())
+            .args(args)
+            .current_dir(host.dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!String::from_utf8_lossy(&output.stdout).contains(&host.token));
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let site = run(&["publish", "web", "dist"]);
+    assert_eq!(site["files"], 2);
+    let url = site["url"].as_str().unwrap();
+    check(host.client.get(format!("{url}assets/a.js")), 200);
+    check(host.client.get(format!("{url}.env")), 404);
+    assert_eq!(run(&["publish", "web", "dist", "--update"])["version"], 2);
+    let text = run(&["share", "note.md"]);
+    let html = check(host.client.get(text["url"].as_str().unwrap()), 200)
+        .text()
+        .unwrap();
+    assert!(html.contains("<strong>A note</strong>"));
+    let private = run(&["upload", "note.md"]);
+    assert!(private.get("url").is_none());
+    let file = run(&["upload", "note.md", "--share"]);
+    assert_eq!(
+        check(host.client.get(file["url"].as_str().unwrap()), 200)
+            .text()
+            .unwrap(),
+        "**A note**"
+    );
+}
+
+#[test]
+fn ash_desktop_health_and_admin_preflight() {
+    let host = Host::start();
+    let health = check(host.client.get(host.url("/health")), 204);
+    assert_eq!(health.headers()["x-ash-cloud-protocol"], "1");
+    assert!(
+        health.headers()["access-control-expose-headers"]
+            .to_str()
+            .unwrap()
+            .contains("X-Ash-Cloud-Protocol")
+    );
+    for path in ["/v1/info", "/v1/sites/docs", "/v1/files"] {
+        let response = check(
+            host.client
+                .request(reqwest::Method::OPTIONS, host.url(path))
+                .header("origin", "ash://app")
+                .header("access-control-request-method", "PUT")
+                .header("access-control-request-headers", "authorization,if-match"),
+            200,
+        );
+        assert_eq!(response.headers()["access-control-allow-origin"], "*");
+        assert!(
+            !response
+                .headers()
+                .contains_key("access-control-allow-credentials")
+        );
+    }
+    check(
+        host.client
+            .get(host.url("/v1/info"))
+            .header("origin", "ash://app"),
+        401,
+    );
+    let info = data(host.admin("GET", "/v1/info"), 200);
+    assert_eq!(info["protocol"], 1);
+    assert_eq!(info["capabilities"], json!(["share", "sites", "files"]));
 }

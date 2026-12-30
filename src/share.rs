@@ -83,6 +83,7 @@ async fn protocol(Extension(private): Extension<bool>, req: Request, next: Next)
     let h = response.headers_mut();
     for (name, value) in [
         ("x-ash-share-protocol", "1"),
+        ("x-ash-cloud-protocol", "1"),
         ("access-control-allow-origin", "*"),
         ("access-control-allow-methods", "GET, PUT, PATCH, DELETE"),
         (
@@ -91,7 +92,7 @@ async fn protocol(Extension(private): Extension<bool>, req: Request, next: Next)
         ),
         (
             "access-control-expose-headers",
-            "X-Ash-Share-Protocol, X-Ash-Share-Mode",
+            "X-Ash-Share-Protocol, X-Ash-Share-Mode, X-Ash-Cloud-Protocol",
         ),
     ] {
         h.insert(name, value.parse().unwrap());
@@ -183,8 +184,12 @@ impl Change {
             };
         }
         if self.method == Method::DELETE {
-            tx.execute("INSERT INTO shares(id,private,owner,created,deadline) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(id) DO UPDATE SET reader=NULL,version=NULL,kind=NULL,title=NULL,content=NULL,expires=NULL",
-                params![self.id,self.private,self.owner,time,deadline])?;
+            tx.execute(
+                "INSERT INTO shares(id,private,owner,created,deadline)
+                VALUES(?1,?2,?3,?4,?5) ON CONFLICT(id) DO UPDATE
+                SET reader=NULL,version=NULL,kind=NULL,title=NULL,content=NULL,expires=NULL",
+                params![self.id, self.private, self.owner, time, deadline],
+            )?;
             return Ok(StatusCode::NO_CONTENT.into_response());
         }
         if current.as_ref().is_some_and(|r| r.expired(time)) {
@@ -212,7 +217,7 @@ impl Change {
             if record.version == version && record.reader == self.reader {
                 return Ok(record.metadata(app).into_response());
             }
-            if record.kind.as_deref() == Some("chat") || snapshot.kind == "chat" {
+            if record.kind.as_deref() != Some("pages") || snapshot.kind != "pages" {
                 return Err(ApiError::conflict());
             }
         }
@@ -242,7 +247,8 @@ impl Change {
         tx.execute("INSERT INTO shares(id,private,owner,reader,version,created,expires,deadline,kind,title,content)
             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
             ON CONFLICT(id) DO UPDATE SET version=excluded.version,content=excluded.content,title=excluded.title",
-            params![self.id,self.private,next.owner,next.reader,next.version,next.created,next.expires,deadline,snapshot.kind,snapshot.title,snapshot.bytes])?;
+            params![self.id,self.private,next.owner,next.reader,next.version,next.created,next.expires,
+                deadline,snapshot.kind,snapshot.title,snapshot.bytes])?;
         let status = if current.is_some() {
             StatusCode::OK
         } else {
@@ -330,10 +336,17 @@ async fn read(
     headers: HeaderMap,
 ) -> Result<Response> {
     let reader = digest(bearer(&headers)?);
-    app.db.run(move|tx|{
-        let bytes:Vec<u8>=tx.query_row("SELECT content FROM shares WHERE id=?1 AND reader=?2 AND private=1 AND version IS NOT NULL AND (expires IS NULL OR expires>?3)",params![id,reader,now()],|r|r.get(0))?;
-        Ok(([(header::CONTENT_TYPE,"application/json")],bytes).into_response())
-    }).await
+    app.db
+        .run(move |tx| {
+            let bytes: Vec<u8> = tx.query_row(
+                "SELECT content FROM shares WHERE id=?1 AND reader=?2 AND private=1
+             AND version IS NOT NULL AND (expires IS NULL OR expires>?3)",
+                params![id, reader, now()],
+                |r| r.get(0),
+            )?;
+            Ok(([(header::CONTENT_TYPE, "application/json")], bytes).into_response())
+        })
+        .await
 }
 
 async fn home(
@@ -351,9 +364,16 @@ async fn subpage(
     serve_page(app, id, format!("{slug}/index.html"), headers).await
 }
 async fn serve_page(app: App, id: String, path: String, headers: HeaderMap) -> Result<Response> {
-    let (kind,bytes)=app.db.run(move|tx|{
-        Ok(tx.query_row("SELECT kind,content FROM shares WHERE id=?1 AND private=0 AND version IS NOT NULL AND (expires IS NULL OR expires>?2)",params![id,now()],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?)))?)
-    }).await?;
+    let (kind, bytes) =
+        app.db
+            .run(move |tx| {
+                Ok(tx.query_row(
+            "SELECT kind,content FROM shares WHERE id=?1 AND private=0 AND version IS NOT NULL
+             AND (expires IS NULL OR expires>?2)",
+            params![id,now()],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?))
+        )?)
+            })
+            .await?;
     tokio::task::spawn_blocking(move || view::page(&kind, bytes, &path, &headers))
         .await
         .map_err(|_| ApiError::internal())?
@@ -361,12 +381,22 @@ async fn serve_page(app: App, id: String, path: String, headers: HeaderMap) -> R
 
 pub(super) async fn list(State(app): State<App>) -> Result<Json<Vec<Value>>> {
     let base = app.url("/s/");
-    app.db.run(move|tx|{
-        let mut st=tx.prepare("SELECT id,title,kind,created,expires,version FROM shares WHERE private=0 AND version IS NOT NULL AND (expires IS NULL OR expires>?1) ORDER BY created DESC")?;
-        let rows=st.query_map([now()],|r|{
-            let id:String=r.get(0)?;
-            Ok(json!({"id":id,"url":format!("{base}{id}/"),"title":r.get::<_,String>(1)?,"kind":r.get::<_,String>(2)?,"sharedAt":r.get::<_,i64>(3)?,"expiresAt":r.get::<_,Option<i64>>(4)?,"version":r.get::<_,String>(5)?}))
-        })?;
-        Ok(Json(rows.collect::<rusqlite::Result<_>>()?))
-    }).await
+    app.db
+        .run(move |tx| {
+            let mut st = tx.prepare(
+                "SELECT id,title,kind,created,expires,version FROM shares
+             WHERE private=0 AND version IS NOT NULL AND (expires IS NULL OR expires>?1)
+             ORDER BY created DESC",
+            )?;
+            let rows = st.query_map([now()], |r| {
+                let id: String = r.get(0)?;
+                Ok(json!({
+                    "id":id, "url":format!("{base}{id}/"), "title":r.get::<_,String>(1)?,
+                    "kind":r.get::<_,String>(2)?, "sharedAt":r.get::<_,i64>(3)?,
+                    "expiresAt":r.get::<_,Option<i64>>(4)?, "version":r.get::<_,String>(5)?
+                }))
+            })?;
+            Ok(Json(rows.collect::<rusqlite::Result<_>>()?))
+        })
+        .await
 }

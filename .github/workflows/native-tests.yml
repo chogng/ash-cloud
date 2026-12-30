@@ -1,0 +1,25 @@
+name: Ash Cloud native tests
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test API, storage and CLI
+        run: cargo test --locked
+      - name: Build native server
+        run: cargo build --locked --release
+      - name: Verify standalone deployment
+        if: runner.os != 'Windows'
+        run: python3 scripts/smoke.py target/release/ash-cloud
+      - name: Verify standalone Windows deployment
+        if: runner.os == 'Windows'
+        run: python scripts/smoke.py target/release/ash-cloud.exe

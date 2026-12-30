@@ -154,30 +154,68 @@ async fn publish(
         return Err(ApiError::bad("A non-empty index.html is required"));
     }
     let db = app.db.clone();
-    db.run(move |tx|{
-        let existing:Option<(u16,Option<i64>)>=tx.query_row("SELECT port,active FROM sites WHERE name=?1",[&name],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
-        if let Some(expected)=headers.get(header::IF_MATCH)
-            && expected!=existing.and_then(|(_,v)|v).unwrap_or(0).to_string().as_str(){return Err(ApiError::conflict())}
-        let created=now();
-        let (port,socket)=if let Some((p,_))=existing{(p,None)}else{
-            let socket=reserve(tx,&app)?;
-            let p=socket.local_addr().map_err(|_|ApiError::internal())?.port();
-            tx.execute("INSERT INTO sites(name,port,created,modified) VALUES(?1,?2,?3,?3)",params![name,p,created])?;
-            (p,Some(socket))
-        };
-        let version:i64=tx.query_row("SELECT COALESCE(MAX(version),0)+1 FROM releases WHERE site=?1",[&name],|r|r.get(0))?;
-        tx.execute("INSERT INTO releases(site,version,created,spa) VALUES(?1,?2,?3,?4)",params![name,version,created,options.spa])?;
-        let mut added=0;
-        for (path,data) in &files {
-            let hash=digest(data);
-            store(tx,&hash,data)?;
-            if tx.changes()>0 {added+=data.len()}
-            tx.execute("INSERT INTO assets(site,version,path,hash) VALUES(?1,?2,?3,?4)",params![name,version,path,hash])?;
+    db.run(move |tx| {
+        let existing: Option<(u16, Option<i64>)> = tx
+            .query_row(
+                "SELECT port,active FROM sites WHERE name=?1",
+                [&name],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let active = existing.and_then(|(_, v)| v).unwrap_or(0);
+        if let Some(expected) = headers.get(header::IF_MATCH)
+            && expected != active.to_string().as_str()
+        {
+            return Err(ApiError::conflict());
         }
-        tx.execute("UPDATE sites SET active=?1,modified=?2 WHERE name=?3",params![version,created,name])?;
-        activate(&app,port,&name,socket)?;
-        Ok((StatusCode::CREATED,Json(json!({"name":name,"version":version,"url":format!("{}/",app.origin(port)),"bytes":size,"storedBytes":added,"files":files.len()}))))
-    }).await
+        let created = now();
+        let (port, socket) = if let Some((p, _)) = existing {
+            (p, None)
+        } else {
+            let socket = reserve(tx, &app)?;
+            let p = socket
+                .local_addr()
+                .map_err(|_| ApiError::internal())?
+                .port();
+            tx.execute(
+                "INSERT INTO sites(name,port,created,modified) VALUES(?1,?2,?3,?3)",
+                params![name, p, created],
+            )?;
+            (p, Some(socket))
+        };
+        let version: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(version),0)+1 FROM releases WHERE site=?1",
+            [&name],
+            |r| r.get(0),
+        )?;
+        tx.execute(
+            "INSERT INTO releases(site,version,created,spa) VALUES(?1,?2,?3,?4)",
+            params![name, version, created, options.spa],
+        )?;
+        let mut added = 0;
+        for (path, data) in &files {
+            let hash = digest(data);
+            store(tx, &hash, data)?;
+            if tx.changes() > 0 {
+                added += data.len()
+            }
+            tx.execute(
+                "INSERT INTO assets(site,version,path,hash) VALUES(?1,?2,?3,?4)",
+                params![name, version, path, hash],
+            )?;
+        }
+        tx.execute(
+            "UPDATE sites SET active=?1,modified=?2 WHERE name=?3",
+            params![version, created, name],
+        )?;
+        activate(&app, port, &name, socket)?;
+        let result = json!({
+            "name":name, "version":version, "url":format!("{}/",app.origin(port)),
+            "bytes":size, "storedBytes":added, "files":files.len()
+        });
+        Ok((StatusCode::CREATED, Json(result)))
+    })
+    .await
 }
 
 fn describe(tx: &Transaction<'_>, app: &App, name: &str) -> Result<Value> {
@@ -186,11 +224,23 @@ fn describe(tx: &Transaction<'_>, app: &App, name: &str) -> Result<Value> {
         [name],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
-    let mut q=tx.prepare("SELECT r.version,r.created,r.spa,count(*),sum(length(b.bytes)) FROM releases r JOIN assets a USING(site,version) JOIN blobs b USING(hash) WHERE r.site=?1 GROUP BY r.version ORDER BY r.version DESC")?;
-    let releases=q.query_map([name],|r|Ok(json!({"version":r.get::<_,i64>(0)?,"createdAt":r.get::<_,i64>(1)?,"spa":r.get::<_,bool>(2)?,"files":r.get::<_,i64>(3)?,"bytes":r.get::<_,i64>(4)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(
-        json!({"name":name,"url":format!("{}/",app.origin(port)),"active":active,"modifiedAt":modified,"versions":releases}),
-    )
+    let mut q = tx.prepare(
+        "SELECT r.version,r.created,r.spa,count(*),sum(length(b.bytes))
+         FROM releases r JOIN assets a USING(site,version) JOIN blobs b USING(hash)
+         WHERE r.site=?1 GROUP BY r.version ORDER BY r.version DESC",
+    )?;
+    let releases = q
+        .query_map([name], |r| {
+            Ok(json!({
+                "version":r.get::<_,i64>(0)?, "createdAt":r.get::<_,i64>(1)?,
+                "spa":r.get::<_,bool>(2)?, "files":r.get::<_,i64>(3)?, "bytes":r.get::<_,i64>(4)?
+            }))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(json!({
+        "name":name, "url":format!("{}/",app.origin(port)), "active":active,
+        "modifiedAt":modified, "versions":releases
+    }))
 }
 
 async fn list(State(app): State<App>) -> Result<Json<Vec<Value>>> {
@@ -289,15 +339,45 @@ async fn asset(
     let navigate = headers
         .get(header::ACCEPT)
         .is_some_and(|v| v.to_str().unwrap_or("").contains("text/html"));
-    db.run(move|tx|{
-        let (version,spa):(i64,bool)=tx.query_row("SELECT active,spa FROM sites JOIN releases ON name=site AND active=version WHERE name=?1",[&site],|r|Ok((r.get(0)?,r.get(1)?)))?;
-        let load=|p:&str|tx.query_row("SELECT bytes FROM assets JOIN blobs USING(hash) WHERE site=?1 AND version=?2 AND path=?3",params![site,version,p],|r|r.get::<_,Vec<u8>>(0)).optional();
-        let bytes=match load(&path)?{
-            Some(data)=>data,
-            None if spa && navigate=>{path="index.html".into();load(&path)?.ok_or(ApiError::missing())?},
-            None=>return Err(ApiError::missing())
+    db.run(move |tx| {
+        let (version, spa): (i64, bool) = tx.query_row(
+            "SELECT active,spa FROM sites JOIN releases ON name=site AND active=version
+             WHERE name=?1",
+            [&site],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let load = |p: &str| {
+            tx.query_row(
+                "SELECT bytes FROM assets JOIN blobs USING(hash)
+             WHERE site=?1 AND version=?2 AND path=?3",
+                params![site, version, p],
+                |r| r.get::<_, Vec<u8>>(0),
+            )
+            .optional()
         };
-        let mime=mime_guess::from_path(&path).first_raw().unwrap_or("application/octet-stream");
-        Ok(([(header::CONTENT_TYPE,mime),(header::CONTENT_SECURITY_POLICY,"frame-ancestors 'none'; object-src 'none'; worker-src 'none'")],bytes).into_response())
-    }).await
+        let bytes = match load(&path)? {
+            Some(data) => data,
+            None if path == "favicon.ico" => return Ok(StatusCode::NO_CONTENT.into_response()),
+            None if spa && navigate => {
+                path = "index.html".into();
+                load(&path)?.ok_or(ApiError::missing())?
+            }
+            None => return Err(ApiError::missing()),
+        };
+        let mime = mime_guess::from_path(&path)
+            .first_raw()
+            .unwrap_or("application/octet-stream");
+        let mime = if mime == "text/html" {
+            "text/html; charset=utf-8"
+        } else {
+            mime
+        };
+        let policy = "frame-ancestors 'none'; object-src 'none'; worker-src 'none'";
+        let headers = [
+            (header::CONTENT_TYPE, mime),
+            (header::CONTENT_SECURITY_POLICY, policy),
+        ];
+        Ok((headers, bytes).into_response())
+    })
+    .await
 }

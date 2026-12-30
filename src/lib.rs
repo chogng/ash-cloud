@@ -1,4 +1,6 @@
+pub mod control;
 mod db;
+mod discovery;
 mod files;
 pub mod server;
 mod share;
@@ -161,7 +163,7 @@ async fn index() -> impl IntoResponse {
 }
 async fn info(State(app): State<App>) -> Json<serde_json::Value> {
     Json(
-        json!({"origin":app.url(""),"privateOrigin":app.origin(app.network.port+1),"maxBytes":MAX_UPLOAD}),
+        json!({"origin":app.url(""),"privateOrigin":app.origin(app.network.port+1),"maxBytes":MAX_UPLOAD,"protocol":1,"capabilities":["share","sites","files"]}),
     )
 }
 fn router(app: App, private: bool) -> Router {
@@ -172,7 +174,22 @@ fn router(app: App, private: bool) -> Router {
             .route("/v1/info", get(info))
             .route("/v1/shares", get(share::list))
             .route_layer(middleware::from_fn_with_state(app.clone(), require_admin))
-            .layer(DefaultBodyLimit::max(MAX_UPLOAD + 2 * MIB));
+            .layer(DefaultBodyLimit::max(MAX_UPLOAD + 2 * MIB))
+            .layer(
+                tower_http::cors::CorsLayer::new()
+                    .allow_origin(tower_http::cors::Any)
+                    .allow_methods([
+                        axum::http::Method::GET,
+                        axum::http::Method::PUT,
+                        axum::http::Method::POST,
+                        axum::http::Method::DELETE,
+                    ])
+                    .allow_headers([
+                        header::AUTHORIZATION,
+                        header::CONTENT_TYPE,
+                        header::IF_MATCH,
+                    ]),
+            );
         router = router
             .merge(admin)
             .route("/", get(index))
