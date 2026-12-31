@@ -19,8 +19,10 @@ serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
+tokio-util = "0.7"
 uuid.workspace = true
-axum = { version = "0.8", features = ["multipart"] }
+url.workspace = true
+axum = { version = "0.8", features = ["multipart", "ws"] }
 axum-server = { version = "0.8", features = ["tls-rustls-no-provider"] }
 qrcode = { version = "0.14", default-features = false }
 mime_guess = "2"
@@ -28,4 +30,4 @@ percent-encoding = "2"
 rcgen = { version = "0.14", features = ["pem"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 time = "0.3"
-tower-http = { version = "0.6", features = ["timeout", "cors"] }
+tower-http = { version = "0.6", features = ["timeout", "cors", "fs"] }

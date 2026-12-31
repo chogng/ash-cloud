@@ -21,6 +21,22 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Forward encrypted frames between a desktop and the trusted phone site.
+    MobileRelay {
+        #[arg(long, env = "ASH_CLOUD_MOBILE_RELAY_ORIGIN")]
+        origin: String,
+        #[arg(long, env = "ASH_CLOUD_MOBILE_ORIGIN")]
+        client_origin: String,
+    },
+    /// Serve the trusted, connected phone client independently of the relay.
+    MobileWeb {
+        #[arg(long, env = "ASH_CLOUD_MOBILE_ORIGIN")]
+        origin: String,
+        #[arg(long, env = "ASH_CLOUD_MOBILE_RELAY_ORIGIN")]
+        relay_origin: String,
+        #[arg(long)]
+        assets: PathBuf,
+    },
     /// Start loopback HTTP and, when enabled, private-network HTTPS.
     Start {
         /// Bind HTTPS on this LAN IPv4 address in addition to loopback HTTP.
@@ -96,6 +112,20 @@ async fn main() -> Result<()> {
     };
     let local = || cli::Local::new(&dir, args.port);
     let value = match args.command {
+        Command::MobileRelay {
+            origin,
+            client_origin,
+        } => {
+            return ash_cloud_server::start_mobile_relay(args.port, origin, client_origin).await;
+        }
+        Command::MobileWeb {
+            origin,
+            relay_origin,
+            assets,
+        } => {
+            return ash_cloud_server::start_mobile_web(args.port, origin, relay_origin, assets)
+                .await;
+        }
         Command::Up { lan, local, qr } => {
             let lan = match (lan, local) {
                 (None, false) => Some(cli::lan::detect_lan()?),

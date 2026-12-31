@@ -1,6 +1,7 @@
 mod credentials;
 mod error;
 pub(crate) mod files;
+pub(crate) mod mobile;
 mod pairing;
 pub(crate) mod share;
 pub(crate) mod sites;

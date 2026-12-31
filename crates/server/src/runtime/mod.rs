@@ -30,6 +30,65 @@ pub(crate) struct Network {
     pub sites: Mutex<HashMap<u16, axum_server::Handle<SocketAddr>>>,
 }
 
+fn validate_mobile_origins(web: &str, relay: &str) -> Result<()> {
+    ensure!(
+        web != relay,
+        "Mobile Web and relay require separate origins"
+    );
+    for origin in [web, relay] {
+        let url = url::Url::parse(origin)?;
+        ensure!(
+            url.scheme() == "https"
+                && url.origin().ascii_serialization() == origin
+                && url.port() != Some(0)
+                && !matches!(url.host_str(), Some("0.0.0.0" | "[::]")),
+            "Expected a dedicated HTTPS origin without a path"
+        );
+    }
+    Ok(())
+}
+
+pub async fn start_mobile_relay(port: u16, origin: String, client: String) -> Result<()> {
+    validate_mobile_origins(&client, &origin)?;
+    serve_mobile(port, origin, crate::http::mobile::relay(client)).await
+}
+
+pub async fn start_mobile_web(
+    port: u16,
+    origin: String,
+    relay: String,
+    assets: std::path::PathBuf,
+) -> Result<()> {
+    validate_mobile_origins(&origin, &relay)?;
+    let assets = assets.canonicalize()?;
+    let manifest: serde_json::Value = serde_json::from_slice(
+        &fs::read(assets.join("web-version.json")).context("Missing Ash Web build manifest")?,
+    )?;
+    ensure!(
+        manifest["mobileProtocol"] == "ash-mobile-v2"
+            && manifest["appServer"] == true
+            && assets.join("browser/sessions/sessions.html").is_file()
+            && assets.join("assets").is_dir(),
+        "Expected the connected Ash Web build from pnpm run build:web:full"
+    );
+    serve_mobile(port, origin, crate::http::mobile::web(assets, relay)).await
+}
+
+async fn serve_mobile(port: u16, origin: String, service: axum::Router) -> Result<()> {
+    let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+    let handle = axum_server::Handle::new();
+    let server = listener::serve_proxy(socket, service, handle.clone(), origin);
+    tokio::pin!(server);
+    tokio::select! {
+        result = &mut server => result?,
+        _ = shutdown_signal() => {
+            handle.shutdown();
+            server.await?;
+        }
+    }
+    Ok(())
+}
+
 async fn shutdown_signal() {
     let interrupt = async {
         // Windows background processes may have no attached console.

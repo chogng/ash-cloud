@@ -9,7 +9,7 @@ use ash_cloud_accounts::Accounts;
 pub use ash_cloud_collaboration::TOKEN as COLLABORATION_TOKEN;
 use ash_cloud_share::WriteLimits;
 use http::{ApiError, Result};
-pub use runtime::{instance, start};
+pub use runtime::{instance, start, start_mobile_relay, start_mobile_web};
 use serde::Deserialize;
 use std::sync::Arc;
 use storage::Db;

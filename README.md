@@ -2,6 +2,10 @@
 
 A Rust service for sharing snapshots, publishing sites, transferring files and collaborating on a trusted LAN. The console, HTTPS server and SQLite engine ship in one binary. The running service needs no cloud provider, account, DNS server, container or separate reverse proxy.
 
+[Encrypted phone access](docs/mobile-relay.md) uses independent Web and
+relay deployments for Ash distributions. The relay forwards encrypted
+sessions. Both deployments leave the LAN console and pairing routes private.
+
 ## Install a release
 
 [中文快速开始](QUICKSTART.zh-CN.md) · [Architecture](docs/architecture.md) · [Pairing v1](docs/pairing-v1.md) · [Collaboration and LiveKit](docs/collaboration.md)
