@@ -14,7 +14,7 @@ use std::{
 };
 
 pub(super) struct CallRuntime {
-    store: CallStore,
+    pub(super) store: CallStore,
     pub(super) media: Media,
     // A room operation and its durable completion cannot race another room operation.
     operations: Mutex<std::collections::HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
@@ -29,7 +29,7 @@ impl CallRuntime {
         })
     }
 
-    fn operation_lock(&self, key: &str) -> Result<Arc<tokio::sync::Mutex<()>>, Failure> {
+    pub(super) fn operation_lock(&self, key: &str) -> Result<Arc<tokio::sync::Mutex<()>>, Failure> {
         let mut locks = self.operations.lock().map_err(|_| CallError::Storage)?;
         locks.retain(|_, value| value.strong_count() > 0);
         if let Some(lock) = locks.get(key).and_then(std::sync::Weak::upgrade) {
@@ -327,6 +327,12 @@ async fn dispatch(
                 .store
                 .join(&credential, &decode::<Join>(request)?.device_id)
                 .await?;
+            if grant.call.channel_id.is_some() {
+                host.meetings
+                    .register(&grant)
+                    .await
+                    .map_err(|_| CallError::Storage)?;
+            }
             let ticket = runtime.media.ready().await?.issue_join(
                 &grant.call.media_room,
                 &grant.participant_id,
@@ -354,6 +360,12 @@ async fn dispatch(
         }
         _ => return Err(CallError::Invalid.into()),
     };
+    if snapshot.media_state == MediaState::Closing {
+        host.meetings
+            .finish(&snapshot.id)
+            .await
+            .map_err(|_| CallError::Storage)?;
+    }
     let snapshot = runtime.reconcile(snapshot).await?;
     host.updates.send_replace(());
     serde_json::to_value(snapshot).map_err(|_| CallError::Storage.into())

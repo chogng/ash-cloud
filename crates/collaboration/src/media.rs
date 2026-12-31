@@ -30,6 +30,7 @@ pub enum MediaMode {
 
 pub(super) struct Media {
     service: MediaService,
+    pub(super) rooms: livekit_sdk_api::services::room::RoomClient,
     local: Option<Launch>,
 }
 
@@ -87,6 +88,9 @@ impl Media {
         } else {
             return Ok(None);
         };
+        let rooms = livekit_sdk_api::services::room::RoomClient::with_api_key(&api, &key, &secret)
+            .with_failover(false)
+            .with_request_timeout(Duration::from_secs(4));
         let service = MediaService::new(&server, &api, key, SecretValue::new(secret.into_bytes()))?;
         let local = match (binary, config) {
             (None, None) => {
@@ -131,7 +135,11 @@ impl Media {
                 "Set both ASH_LIVEKIT_SERVER_PATH and ASH_LIVEKIT_CONFIG for managed LiveKit"
             ),
         };
-        Ok(Some(Self { service, local }))
+        Ok(Some(Self {
+            service,
+            rooms,
+            local,
+        }))
     }
 
     pub(super) fn mode(&self) -> MediaMode {

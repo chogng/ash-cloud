@@ -108,6 +108,264 @@ async def audio(first, second):
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+async def meeting(port, bootstrap):
+    """Use live presence, real subscribe-only credentials and two separate microphone tracks."""
+    from livekit import rtc
+
+    def rpc(path, token, body, status=200):
+        return request(port, path, token, body, status)
+
+    alice, bob, guest, lease = (secrets.token_hex(32) for _ in range(4))
+    space = rpc("channels/create", bootstrap, dict(credential=alice, name="Meeting", memberName="Alice"))
+    space = rpc("channels/edit", alice, dict(spaceId=space["id"], revision=space["revision"],
+                                            change=dict(type="create", name="Meeting")))
+    for name, credential in [("Bob", bob), ("Guest", guest)]:
+        space = rpc("channels/invite", alice, dict(credential=credential, params=dict(
+            spaceId=space["id"], revision=space["revision"], name=name, role="editor")))
+    ref = dict(spaceId=space["id"], channelId=space["channels"][0]["id"])
+    keys = [rpc("channels/call", key, ref)["credential"] for key in (alice, bob, guest)]
+    joins = [rpc("calls/join", key, dict(deviceId="desktop")) for key in keys]
+    rooms = [rtc.Room() for _ in keys]
+    recorder = rtc.Room()
+    tracks = set()
+    unexpected = set()
+
+    @recorder.on("track_subscribed")
+    def subscribed(track, publication, participant):
+        if publication.source == rtc.TrackSource.SOURCE_MICROPHONE:
+            tracks.add(participant.identity)
+        else:
+            unexpected.add(publication.sid)
+
+    async def join(i):
+        grant = joins[i]
+        await rooms[i].connect(grant["serverUrl"], grant["participantToken"])
+        source = rtc.AudioSource(48000, 1)
+        track = rtc.LocalAudioTrack.create_audio_track("mic", source)
+        await rooms[i].local_participant.publish_track(
+            track, rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE))
+        return source
+
+    def control(i, body, status=200):
+        return rpc("calls/meeting", keys[i], body, status)
+
+    try:
+        sources = [await join(i) for i in (0, 1)]
+        screen = rtc.VideoSource(64, 64)
+        share = rtc.LocalVideoTrack.create_video_track("screen", screen)
+        await rooms[0].local_participant.publish_track(
+            share, rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_SCREENSHARE))
+        start = dict(type="start", lease=lease, operationId="start", title="Meeting")
+        control(1, start, 403)
+        first = control(0, start)["meetings"][0]
+        assert first["state"] == "waiting" and first["pending"] == 1
+        mid = first["id"]
+        assert control(0, start)["meetings"][0]["id"] == mid
+        control(0, dict(start, operationId="conflict"), 409)
+        tick = dict(type="tick", lease=lease, meetingId=mid, generation="", connected=False, segments=[])
+        assert control(0, tick)["ticket"] is None
+        consent = dict(type="consent", meetingId=mid, accept=True)
+        control(2, consent, 403)
+        control(1, consent)
+        assert control(0, dict(type="pause", meetingId=mid))["meetings"][0]["state"] == "paused"
+        control(0, tick, 403)
+        next_lease = secrets.token_hex(32)
+        control(0, dict(type="resume", meetingId=mid, lease=next_lease))
+        control(0, tick, 403)
+        tick["lease"] = next_lease
+        token = control(0, tick)
+        grant = token["ticket"]
+        payload = grant["token"].split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        assert claims["sub"].startswith("meeting-")
+        check_grants(dict(call=joins[0]["call"], participantId=claims["sub"], participantToken=grant["token"]), set())
+        await recorder.connect(grant["serverUrl"], grant["token"], rtc.RoomOptions(auto_subscribe=False))
+        await asyncio.sleep(0.2)
+        assert not tracks
+        tick.update(generation=token["generation"], connected=True)
+        control(1, tick, 403)
+        recording = control(0, tick)
+        assert recording["recording"] and len(recording["publishers"]) == 2
+        samples = array.array("h", [int(5000 * math.sin(i * math.pi / 24)) for i in range(480)])
+        for _ in range(100):
+            screen.capture_frame(rtc.VideoFrame(64, 64, rtc.VideoBufferType.RGBA, bytes(64 * 64 * 4)))
+            for source in sources:
+                await source.capture_frame(rtc.AudioFrame(samples.tobytes(), 48000, 1, 480))
+            if len(tracks) == 2:
+                break
+            await asyncio.sleep(0.02)
+        assert tracks == {j["participantId"] for j in joins[:2]}, tracks
+        assert not unexpected
+        track_ids = {who: sid for sid, who in recording["publishers"].items()}
+        tick["segments"] = [dict(nonce=str(i), participantId=j["participantId"],
+                                 trackId=track_ids.get(j["participantId"], "unknown"),
+                                 startMs=0, endMs=1, text="test") for i, j in enumerate(joins)]
+        tick["segments"].append(dict(tick["segments"][0], nonce="wrong-track",
+                                     trackId=track_ids[joins[1]["participantId"]]))
+        control(0, tick)
+        control(0, tick)
+        read = dict(type="read", meetingId=mid, after=0)
+        segments = control(1, read)["segments"]
+        assert [s["speaker"] for s in segments] == ["Alice", "Bob"]
+        assert control(1, dict(read, after=segments[0]["sequence"]))["segments"] == segments[1:]
+        assert not control(2, read)["segments"]
+        first_seq, second_seq = [s["sequence"] for s in segments]
+        minutes = dict(**ref, meetingId=mid, operationId="minutes-1", expectedVersion=0,
+                       fromSequence=first_seq, throughSequence=second_seq, items=[
+                           dict(kind="summary", text="Discussed priorities", sources=[first_seq, second_seq]),
+                           dict(kind="decision", text="Release on Friday", sources=[first_seq]),
+                           dict(kind="action", text="Bob will verify the release", sources=[second_seq])])
+        rpc("channels/meeting-minutes", alice, minutes, 409)
+        sources.append(await join(2))
+        tick["segments"][0]["nonce"] = "stale"
+        blocked = control(0, tick)
+        assert not blocked["recording"] and blocked["ticket"] is None
+        assert control(0, read)["segments"] == segments
+        control(1, dict(consent, accept=False))
+        for _ in range(100):
+            current = request(port, "calls/read", keys[0])
+            if current["mediaState"]["state"] == "ready":
+                break
+            await asyncio.sleep(0.1)
+        assert current["mediaEpoch"] > joins[0]["call"]["mediaEpoch"]
+        control(0, tick, 403)
+        history = dict(**ref, meetingId=mid, after=0, before=0, includeMinutes=True)
+        rpc("channels/meetings", guest, history, 403)
+        assert rpc("channels/meetings", alice, history)["gaps"][-1]["endMs"] == 0
+        # Resume in the rotated room. Its fresh recorder must close the gap in this meeting.
+        await asyncio.gather(*(room.disconnect() for room in [*rooms, recorder]))
+        rooms = [rtc.Room() for _ in keys]
+        joins = [rpc("calls/join", key, dict(deviceId="desktop")) for key in keys]
+        sources = [await join(i) for i in range(3)]
+        for i in (1, 2):
+            control(i, consent)
+        resumed_lease = secrets.token_hex(32)
+        control(0, dict(type="resume", meetingId=mid, lease=resumed_lease))
+        resumed = dict(tick, generation="", connected=False, lease=resumed_lease, segments=[])
+        token = control(0, resumed)
+        recorder = rtc.Room()
+        await recorder.connect(token["ticket"]["serverUrl"], token["ticket"]["token"],
+                               rtc.RoomOptions(auto_subscribe=False))
+        resumed.update(generation=token["generation"], connected=True)
+        assert control(0, resumed)["recording"]
+        continued = rpc("channels/meetings", alice, history)
+        assert continued["gaps"][-1]["endMs"] > continued["gaps"][-1]["startMs"]
+        assert continued["meetings"][0]["state"] == "recording"
+        # An abrupt host exit stops heartbeats. Other participants keep their media room.
+        await asyncio.gather(rooms[0].disconnect(), recorder.disconnect())
+        for _ in range(80):
+            await asyncio.sleep(0.25)
+            paused = rpc("channels/meetings", bob, history)
+            if len(paused["gaps"]) == 2:
+                break
+        assert paused["meetings"][0]["state"] == "paused" and paused["gaps"][-1]["endMs"] == 0
+        assert joins[2]["participantId"] in rooms[1].remote_participants
+        assert joins[1]["participantId"] in rooms[2].remote_participants
+        current = request(port, "calls/read", keys[1])
+        assert current["mediaEpoch"] == joins[1]["call"]["mediaEpoch"] and current["mediaState"]["state"] == "ready"
+        control(0, dict(type="stop", meetingId=mid))
+        original = rpc("channels/meetings", alice, history)
+        assert original["gaps"] and original["gaps"][0]["endMs"] >= original["gaps"][0]["startMs"]
+        rpc("channels/meeting-minutes", bob, minutes, 403)
+        rpc("channels/meeting-minutes", guest, minutes, 403)
+        invalid = dict(minutes, items=[dict(kind="summary", text="Wrong", sources=[second_seq + 1])])
+        rpc("channels/meeting-minutes", alice, invalid, 400)
+        saved = rpc("channels/meeting-minutes", alice, minutes)
+        assert saved["version"] == 1 and saved["items"] == minutes["items"]
+        assert rpc("channels/meeting-minutes", alice, minutes) == saved
+        rpc("channels/meeting-minutes", alice, dict(minutes, operationId="stale"), 409)
+        assert rpc("channels/meetings", bob, history)["minutes"] == saved
+        # One shared claim, one private execution ID. Arrival order and retries cannot steal it.
+        path = "channels/meeting-assignment"
+        detailed = dict(history, includeAssignments=True)
+        actor = joins[1]["member"]["id"]
+        assert rpc("channels/meetings", bob, detailed)["readerId"] == actor
+        claim = dict(**ref, meetingId=mid, version=1, itemIndex=2, memberId=actor,
+                     change="claim", claimId=secrets.token_hex(16), operationId=secrets.token_hex(16))
+        rpc(path, alice, claim, 403)
+        rpc(path, bob, dict(claim, itemIndex=0), 400)
+        rpc(path, bob, dict(claim, threadId="never-shared"), 400)
+        claimed = rpc(path, bob, claim)
+        assert rpc(path, bob, claim) == claimed
+        rpc(path, alice, dict(claim, memberId=joins[0]["member"]["id"], claimId=secrets.token_hex(16)), 409)
+        assert not rpc(path, bob, dict(claim, change="release"))["assignments"]
+        rpc(path, bob, claim, 409)
+        claim["claimId"] = secrets.token_hex(16)
+        rpc(path, bob, claim)
+        start_run = dict(claim, change="start", operationId=secrets.token_hex(16))
+        started = rpc(path, bob, start_run)
+        assert started["assignments"][0]["started"] and rpc(path, bob, start_run) == started
+        rpc(path, bob, dict(start_run, operationId=secrets.token_hex(16)), 409)
+        rpc(path, bob, dict(claim, change="release"), 409)
+        public = rpc("channels/meetings", alice, detailed)
+        assert public["assignments"] == started["assignments"] and start_run["operationId"] not in json.dumps(public)
+        assert "assignments" not in rpc("channels/meetings", alice, history)
+        partial = dict(minutes, expectedVersion=1, operationId="retry", throughSequence=first_seq,
+                       items=[dict(kind="summary", text="Release", sources=[first_seq])])
+        version_two = rpc("channels/meeting-minutes", alice, partial)
+        rpc(path, bob, start_run, 409)
+        assert not rpc("channels/meetings", bob, detailed)["assignments"]
+        assert version_two["version"] == 2 and version_two["throughSequence"] == first_seq
+        assert rpc("channels/meetings", bob, history)["minutes"] == version_two
+        assert "minutes" not in rpc("channels/meetings", bob, dict(history, includeMinutes=False))
+        assert rpc("channels/meetings", bob, history)["segments"] == segments
+        assert rpc("channels/meetings", guest, history)["minutes"] == version_two
+        assert rpc("channels/meetings", alice, dict(history, meetingId=None))["meetings"][0]["state"] == "ended"
+        # The owner can start a fresh meeting in the same uninterrupted call.
+        rooms[0] = rtc.Room()
+        joins[0] = rpc("calls/join", keys[0], dict(deviceId="desktop"))
+        sources.append(await join(0))
+        another = control(0, dict(start, operationId="same-room", lease=secrets.token_hex(32)))["meetings"][0]
+        assert another["id"] != mid and another["pending"] == 2
+        fresh = dict(history, meetingId=another["id"])
+        empty = rpc("channels/meetings", alice, fresh)
+        assert not empty["segments"] and not empty["gaps"] and "minutes" not in empty
+        rpc("channels/meetings", bob, fresh, 403)
+        control(0, dict(type="stop", meetingId=mid), 409)
+        control(0, dict(type="stop", meetingId=another["id"]))
+        assert rpc("channels/meetings", alice, history)["minutes"] == version_two
+        current = request(port, "calls/read", keys[0])
+        assert current["mediaEpoch"] == joins[1]["call"]["mediaEpoch"]
+        # Ending and reopening the channel retains the call ID but must not reuse the transcript.
+        closed = rpc("calls/end", keys[0], dict(operationId="end-meeting", revision=current["revision"]))
+        assert closed["mediaState"]["state"] == "closed"
+        assert rpc("channels/meetings", alice, history)["segments"] == segments
+        assert request(port, "calls/read", keys[0])["mediaState"]["state"] == "closed"
+        await rooms[0].disconnect()
+        rooms[0] = rtc.Room()
+        keys[0] = rpc("channels/call", alice, ref)["credential"]
+        joins[0] = rpc("calls/join", keys[0], dict(deviceId="desktop"))
+        sources.append(await join(0))
+        second = control(0, dict(start, operationId="second"))["meetings"][0]
+        assert second["id"] != mid and not control(0, dict(read, meetingId=second["id"]))["segments"]
+        control(0, dict(type="stop", meetingId=mid), 409)
+        rpc("calls/end", keys[0], dict(operationId="end-second", revision=joins[0]["call"]["revision"]))
+        listed = rpc("channels/meetings", alice, dict(history, meetingId=None))["meetings"]
+        other = dict(history, meetingId=second["id"])
+        assert "minutes" not in rpc("channels/meetings", alice, other)
+        rpc("channels/meeting-minutes", alice, dict(minutes, meetingId=second["id"]), 400)
+        assert [(m["id"], m["state"]) for m in listed] == [
+            (second["id"], "ended"), (another["id"], "ended"), (mid, "ended")]
+        # Reordering an identical action must not unlock it for another run.
+        reordered = dict(minutes, expectedVersion=2, operationId="reorder", items=list(reversed(minutes["items"])))
+        rpc("channels/meeting-minutes", alice, reordered)
+        moved = rpc("channels/meetings", bob, detailed)["assignments"]
+        assert moved == [dict(started["assignments"][0], version=3, itemIndex=0)]
+        rpc(path, bob, dict(start_run, version=3, itemIndex=0, operationId=secrets.token_hex(16)), 409)
+        space = rpc("channels/edit", alice, dict(spaceId=space["id"], revision=space["revision"],
+            change=dict(type="setRole", memberId=actor, role="viewer")))
+        assert rpc("channels/meetings", bob, detailed)["assignments"] == moved
+        rpc(path, bob, dict(start_run, version=3, itemIndex=0), 403)
+        rpc("channels/edit", alice, dict(spaceId=space["id"], revision=space["revision"],
+            change=dict(type="removeMember", memberId=joins[1]["member"]["id"])))
+        rpc("channels/meetings", bob, history, 403)
+        rpc(path, bob, start_run, 403)
+        print("Passed exclusive action claims, execution replay, private IDs and revocation")
+        print("Passed meeting consent, room rotation, host exit, consecutive meetings, history and versioned citations")
+    finally:
+        await asyncio.gather(*(room.disconnect() for room in [*rooms, recorder]))
+
+
 def smoke(args, root):
     cloud, api, udp = free_port_pair(), port(), port(socket.SOCK_DGRAM)
     bootstrap, secret, alice, bob = (secrets.token_hex(32) for _ in range(4))
@@ -165,6 +423,7 @@ def smoke(args, root):
         if args.audio:
             asyncio.run(audio(first, second))
             print("Passed two-client audio delivery")
+            asyncio.run(meeting(cloud, bootstrap))
         changed = request(cloud, "calls/role", owner, {
             "operationId": "role", "revision": invited["revision"],
             "memberId": second["member"]["id"], "role": "listener"

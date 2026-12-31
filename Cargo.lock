@@ -230,11 +230,16 @@ dependencies = [
  "ash-livekit-api",
  "ash-secrets",
  "axum",
+ "livekit-api",
+ "livekit-protocol",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
  "subtle",
  "tokio",
  "url",
+ "uuid",
 ]
 
 [[package]]

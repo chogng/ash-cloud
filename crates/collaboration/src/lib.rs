@@ -5,6 +5,7 @@ mod channels;
 mod config;
 mod documents;
 mod media;
+mod meetings;
 
 use anyhow::{Result, ensure};
 use ash_collab::{SqliteRoomStore, channels::ChannelStore};
@@ -36,6 +37,7 @@ struct Host {
     proxy: Option<Proxy>,
     rooms: SqliteRoomStore,
     channels: ChannelStore,
+    meetings: meetings::Meetings,
     calls: Option<calls::CallRuntime>,
     bootstrap: ash_secrets::SecretValue,
     origins: Vec<HeaderValue>,
@@ -91,6 +93,7 @@ impl Collaboration {
             proxy: settings.proxy,
             rooms,
             channels,
+            meetings: meetings::Meetings::open(&path).await?,
             calls,
             origins,
             bootstrap: ash_secrets::SecretValue::new(bootstrap.into_bytes()),
@@ -156,6 +159,7 @@ impl Collaboration {
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
             // The store keeps unfinished operations durable across failed attempts.
+            let _ = self.0.meetings.recover(&calls.media).await;
             let _ = calls.recover(&self.0.updates).await;
         }
     }
@@ -281,7 +285,15 @@ async fn dispatch(host: &Host, req: Request) -> Response {
             .is_some_and(|v| v.split(';').next() == Some("application/json")),
     };
     let path = input.uri.path();
-    if path.starts_with("/v1/channels/") {
+    if matches!(
+        path,
+        "/v1/calls/meeting"
+            | "/v1/channels/meetings"
+            | "/v1/channels/meeting-minutes"
+            | "/v1/channels/meeting-assignment"
+    ) {
+        meetings::handle(host, &input).await
+    } else if path.starts_with("/v1/channels/") {
         channels::handle(host, &input).await
     } else if path.starts_with("/v1/calls/") {
         calls::handle(host, &input).await

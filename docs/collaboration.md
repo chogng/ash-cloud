@@ -59,6 +59,28 @@ Use the [host file](#tailscale-serve) or the environment before `up` or `start`.
 
 Clients connect directly to LiveKit. Provide reachable signaling and media addresses, including the required UDP/TCP or TURN connectivity for the selected deployment. A loopback signaling URL works only for clients on the host. Cloud's LAN certificate and web port do not configure LiveKit networking.
 
+## Channel meeting transcription
+
+Use matching Ash desktop, media helper and Cloud builds. Install a local dictation model in Ash settings on the host device. The channel owner can start transcription during an active channel call. Each attendee confirms before the assistant joins. An unconfirmed arrival suspends transcription. Withdrawing consent pauses the recorder and rotates the LiveKit room, which can briefly interrupt the call. The owner can resume after reconnecting. Stopping transcription leaves the call open.
+
+The host runs a listen-only assistant with automatic subscription disabled and a separate local recognizer for each microphone, up to eight tracks. Cloud checks the current room, member, microphone SID, consent and recorder lease before accepting final text. The host desktop is trusted to run the supplied recorder and report the recognized text accurately. No raw audio is stored. If the recorder stops checking in, its lease expires after 12 seconds. Incomplete phrases are discarded on interruption.
+
+The channel's **Meeting history** action works outside a call. Only confirmed attendees who still have channel access can read a transcript. Meeting records and speaker names remain in `collaboration.sqlite3` and its backups. There is no automatic expiry.
+
+Open a meeting to review the transcript, including gaps caused by pauses, lost recorder leases or room changes. An owner with read access can select **Generate minutes** after transcription ends and choose a range of statements. Confirming sends the selected text, speaker names, times and sequence numbers to the configured Ash model provider. Each summary, decision and action item links to the corresponding statements. Action items are suggestions and never execute tools. Check the cited speech before relying on the draft.
+
+Cloud stores each successful version with the meeting. Readers see the latest version, including a notice when it covers only a selected range. A failed generation leaves the transcript and previous version available. Removing channel access also removes access to the transcript and minutes. These records follow the same database and backup retention as the transcript.
+
+### Questions, shared notes and follow-up tasks
+
+An authorized attendee can use **Ask about this meeting** in Ash desktop during or after a meeting. Each question sends the question and the current transcript range to the configured model. Answers link to the supporting statements. Questions and answers stay out of the meeting database and channel chat. The model receives no tool access or private session history. For a long meeting the host processes batches of statements independently, so check the cited statements for context.
+
+An owner or editor with transcript access can share selected minutes, an answer or a reviewed task reply. The preview can be edited. **Append to channel notes** inserts that text into the channel's existing Arkdown document. Channel notes have their own audience, which can include people who were absent. Later changes to the minutes or transcript access do not retract a published copy.
+
+Use **Claim** to reserve an action item. The assignee can release it before execution. **Prepare task** shows the workspace and an editable request. **Confirm and start task** launches a private Code session under the normal approval policy. Review progress and approvals in that session. The meeting page can preview the final reply only while the thread contains a single completed turn. Sharing that reply requires a separate confirmation.
+
+Cloud stores the claimant, the action identity and an opaque execution ID. Replaying the same reservation is safe. Other execution IDs cannot take it over. Identical actions with the same cited statements retain their claims when minutes are reordered. The link to the private session and workspace stays in the claimant's local Ash profile. Keep that profile to resume an interrupted submission.
+
 ## Tailscale Serve
 
 For an existing tailnet deployment, keep the node name, HTTPS ports, key pair and media addresses. Check `tailscale serve status` before the switch. Stop the old standalone processes and disable their automatic launch. Avoid legacy stop scripts that remove the Serve routes. Import the database and credential before starting Cloud.
@@ -107,7 +129,7 @@ In a source checkout on the Serve host, run `node scripts/check-tailnet.mjs [dat
 
 ## Optional end-to-end test
 
-Use a disposable loopback deployment with a separately installed LiveKit server. The test exercises lazy and always-on startup, occupied port recovery, child restart on Unix, device grants, permission changes, restart recovery, a channel call, and shutdown ownership. Supply `--legacy /path/to/ash-collab-server` to test import. Add `--audio` with the Python `livekit` package installed to send a test signal between two clients.
+Use a disposable loopback deployment with a separately installed LiveKit server. The test exercises lazy and always-on startup, occupied port recovery, child restart on Unix, device grants, permission changes, restart recovery, a channel call, and shutdown ownership. Supply `--legacy /path/to/ash-collab-server` to test import. Add `--audio` with the Python `livekit` package installed to test audio delivery, microphone-only meeting subscriptions, consent, revocation and history across calls.
 
 ```sh
 python3 -B scripts/smoke-collaboration.py target/release/ash-cloud /path/to/livekit-server
