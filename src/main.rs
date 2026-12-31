@@ -72,6 +72,9 @@ enum Command {
         /// Include the pairing QR even when stdout is redirected.
         #[arg(long)]
         qr: bool,
+        /// Do not issue a pairing code on startup.
+        #[arg(long, conflicts_with = "qr")]
+        no_pair: bool,
         /// Serve only on loopback, without discovery or pairing.
         #[arg(long, conflicts_with = "lan")]
         local: bool,
@@ -196,12 +199,17 @@ async fn local_command(command: Command, data_dir: Option<PathBuf>, port: u16) -
     };
     let local = || cli::Local::new(&dir, port);
     let value = match command {
-        Command::Up { lan, local, qr } => {
+        Command::Up {
+            lan,
+            local,
+            qr,
+            no_pair,
+        } => {
             let lan = match (lan, local) {
                 (None, false) => Some(cli::lan::detect_lan()?),
                 _ => lan,
             };
-            return control::up(&dir, port, lan, qr).await;
+            return control::up(&dir, port, lan, (!no_pair).then_some(qr)).await;
         }
         Command::Pair { qr, account, name } => {
             if let Some((account, name)) = account.zip(name) {

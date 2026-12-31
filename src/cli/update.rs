@@ -46,9 +46,21 @@ fn archive() -> Result<&'static str> {
 }
 
 pub fn brew_prefix(exe: &Path) -> Option<PathBuf> {
-    let cellar = exe.ancestors().nth(4)?;
-    (cellar.ends_with("Cellar") && exe.ancestors().nth(3)?.ends_with("ash-cloud"))
-        .then(|| cellar.parent().map(Path::to_owned))?
+    let formula = exe.parent()?.parent()?.parent()?;
+    let cellar = formula.parent()?;
+    if cellar.ends_with("Cellar") && formula.ends_with("ash-cloud") {
+        return Some(cellar.parent()?.to_owned());
+    }
+    None
+}
+
+// macOS can return the symlink used to launch the CLI. Check the actual
+// installation before updating or removing a package manager's executable.
+pub fn executable() -> Result<PathBuf> {
+    let exe = env::current_exe()?;
+    #[cfg(unix)]
+    let exe = exe.canonicalize()?;
+    Ok(exe)
 }
 
 pub fn portable(exe: &Path) -> Result<()> {
@@ -174,6 +186,7 @@ impl Running {
         let mut cmd = Command::new(exe);
         cmd.env_remove("ASH_CLOUD_LAN")
             .arg("up")
+            .arg("--no-pair")
             .arg("--data-dir")
             .arg(dir)
             .arg("--port")
@@ -191,7 +204,18 @@ impl Running {
     }
 }
 
-fn replace(dir: &Path, candidate: &Path) -> Result<()> {
+fn replace(dir: &Path, exe: &Path, candidate: &Path) -> Result<()> {
+    // Refuse to replace a file while a different process is starting this instance.
+    let _lock = if dir.join("cloud.lock").try_exists()? {
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(dir.join("cloud.lock"))?;
+        file.try_lock().context("Ash Cloud is still running")?;
+        Some(file)
+    } else {
+        None
+    };
     if dir.join(ash_cloud_storage::DATABASE_FILE).try_exists()? {
         let dest = dir
             .join("update-backups")
@@ -207,13 +231,25 @@ fn replace(dir: &Path, candidate: &Path) -> Result<()> {
             "The new version rejected the existing data"
         );
     }
-    self_replace::self_replace(candidate).context("Cannot replace ash-cloud")
+    // Stage on the same filesystem and retain only the original rwx bits.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = exe.metadata()?.permissions().mode() & 0o777;
+        fs::set_permissions(candidate, fs::Permissions::from_mode(mode))?;
+        fs::rename(candidate, exe).context("Cannot replace ash-cloud")
+    }
+    #[cfg(windows)]
+    {
+        ensure!(executable()? == exe, "Executable changed while updating");
+        self_replace::self_replace(candidate).context("Cannot replace ash-cloud")
+    }
 }
 
 async fn install(dir: &Path, exe: &Path, candidate: &Path, version: &Version) -> Result<()> {
     verify_binary(candidate, version)?;
     let running = Running::stop(dir).await?;
-    let result = replace(dir, candidate);
+    let result = replace(dir, exe, candidate);
     if let Some(previous) = running
         && let Err(error) = previous.restart(exe, dir).await
     {
@@ -230,7 +266,7 @@ async fn install(dir: &Path, exe: &Path, candidate: &Path, version: &Version) ->
 impl Options {
     pub async fn run(self, dir: &Path) -> Result<()> {
         let current = stable(env!("CARGO_PKG_VERSION"))?;
-        let exe = env::current_exe()?;
+        let exe = executable()?;
         if !self.check {
             portable(&exe)?;
         }

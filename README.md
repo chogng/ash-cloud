@@ -10,7 +10,38 @@ sessions. Both deployments leave the LAN console and pairing routes private.
 
 [中文快速开始](QUICKSTART.zh-CN.md) · [Architecture](docs/architecture.md) · [Pairing v1](docs/pairing-v1.md) · [Collaboration and LiveKit](docs/collaboration.md)
 
-For hosting, only the server needs this CLI. [Running commands and tests through Cloud](#test-a-local-change-on-another-computer) is available in Ash Desktop builds with the Cloud device component, or via the CLI on both computers. Extract the matching archive to a stable directory. The binary includes the console and SQLite. No build tools are required to run it.
+For hosting, only the server needs this CLI. [Running commands and tests through Cloud](#test-a-local-change-on-another-computer) is available in Ash Desktop builds with the Cloud device component, or via the CLI on both computers. Choose one method below. No build tools are required.
+
+### Install from the terminal
+
+**macOS and Linux** (x86_64 and ARM64)
+
+```sh
+curl -fsSL https://github.com/chogng/ash-cloud/releases/latest/download/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+**Homebrew** on macOS or Linux
+
+```sh
+brew install chogng/tap/ash-cloud
+```
+
+**Windows x64** in PowerShell
+
+```powershell
+irm https://github.com/chogng/ash-cloud/releases/latest/download/install.ps1 | iex
+```
+
+The scripts download the latest stable release, check its SHA-256 digest and version, and refuse to overwrite an existing executable. They do not start the server. The shell installer uses `~/.local/bin`. Add it to your shell profile if absent. PowerShell adds `%LOCALAPPDATA%\Programs\ash-cloud\bin` to the user PATH. Set `ASH_CLOUD_BIN_DIR` to choose an absolute directory (manage PATH yourself) or `ASH_CLOUD_VERSION` to pin a release such as `0.1.0`. Review the [shell](https://github.com/chogng/ash-cloud/blob/main/deploy/install.sh) or [PowerShell](https://github.com/chogng/ash-cloud/blob/main/deploy/install.ps1) script before running if desired.
+
+**Upgrading from ash-collab-server?** [Import its database](docs/collaboration.md#import-an-existing-host) before starting this version for the first time.
+
+On a trusted private network, run `ash-cloud up`, then pair in Ash Desktop. Use `ash-cloud up --local` for loopback only. Throughout this guide replace `./ash-cloud` or `.\ash-cloud.exe` with `ash-cloud` for a PATH installation.
+
+### Manual download
+
+Get the [latest release](https://github.com/chogng/ash-cloud/releases/latest), compare your archive with `SHA256SUMS` and extract it to a stable directory. The macOS binary has an ad hoc signature and is not notarized. The Windows binary has no publisher signature.
 
 | Host | Package | Executable |
 | --- | --- | --- |
@@ -18,8 +49,6 @@ For hosting, only the server needs this CLI. [Running commands and tests through
 | Linux x86_64 | `ash-cloud-linux-x64.tar.gz` | `ash-cloud` |
 | Linux aarch64 | `ash-cloud-linux-arm64.tar.gz` | `ash-cloud` |
 | Windows x64 | `ash-cloud-windows-x64.zip` | `ash-cloud.exe` |
-
-**Upgrading from ash-collab-server?** [Import its database](docs/collaboration.md#import-an-existing-host) before starting this version for the first time.
 
 Open a terminal in the extracted directory on a trusted network.
 
@@ -45,6 +74,20 @@ Open **Settings → Ash Cloud** in Ash Desktop on the same LAN. Select **Pair wi
 - To choose a specific interface, use `up --lan 192.168.1.10`. Use `up --local` or `start` for loopback only. A separately configured collaboration proxy remains reachable through its reverse proxy. The `ASH_CLOUD_LAN` environment variable also selects an address. To change the port, pass `--port 8976` on startup and on local upload, share and publish commands. The following port is reserved for private chat links.
 - Default data lives under `~/.local/share/ash-cloud` on Unix (`$XDG_DATA_HOME/ash-cloud` if set) and `%LOCALAPPDATA%\Ash Cloud` on Windows. Use `--data-dir` or `ASH_CLOUD_DATA` to override it for every command. Keep this directory private, outside any published content.
 - Open [the local console](http://127.0.0.1:8876/) on the host and enter the output of `token`. The optional sign-in preference keeps the key in tab session storage. The browser signs out after 30 idle minutes by default. Change this in **系统设置**. Open **概览 → 连接信息** for client settings.
+
+### Linux startup and background service
+
+On a systemd host, use the same Unix account and data directory for every command. Stop a manual instance with `ash-cloud down` before installing the service. Do not start a second instance with `up`.
+
+```sh
+ash-cloud service install
+ash-cloud service status
+ash-cloud pair
+```
+
+Installation starts the server and enables the user unit at login. It detects a private LAN on each start. Use `service install --local` for loopback or `service install --lan 192.168.1.10 --port 8976` for a fixed address. To run at boot without an interactive login, enable lingering for this account with `loginctl enable-linger "$USER"` if appropriate. This setting affects all the account's user services. Environment variables from your interactive shell do not automatically persist in systemd. Configure any needed server environment separately.
+
+Use `ash-cloud service start`, `stop`, `restart` or `status` and inspect logs with `journalctl --user -u ash-cloud.service`. Run `ash-cloud service uninstall` before removing the executable or changing the startup arguments. It stops and disables the unit and retains data. For Homebrew-managed startup, use `brew services start ash-cloud` and `brew services stop ash-cloud` instead of installing a second service.
 
 ## Channels, shared documents and calls
 
@@ -282,6 +325,16 @@ The share, site, file and device list endpoints accept `?limit=100&offset=0`. Th
 
 ## Backup and updates
 
+### Updating the program
+
+For a shell, PowerShell or manually extracted installation, use `ash-cloud update --check` to query GitHub without installing, `ash-cloud update` for the latest stable version, or `ash-cloud update --version X.Y.Z` for a specific newer release. Downgrades are refused. Supply the original `--data-dir` or `ASH_CLOUD_DATA`. Finish active calls and jobs first.
+
+The updater verifies the archive checksum and executable version before stopping a running local server. For an initialized installation it creates a verified snapshot under `update-backups/`, runs the candidate's read-only database check, and replaces the executable. It restarts a previously running instance on its original port and network, or uses the installed systemd unit. A stopped instance stays stopped. Keep the original environment available on restart. Protect snapshots and move important copies off the host. They contain credentials and are not rotated automatically.
+
+For external supervisors, multiple instances sharing a binary or additional relay and device processes, stop those processes first and back up each installation. Manage Homebrew and Cargo installations with their package managers. Stop the server, back up, run `brew update && brew upgrade ash-cloud` or reinstall with Cargo, then run `ash-cloud admin check` before starting again.
+
+### Snapshots and recovery
+
 **数据库** manages web snapshots in `web-backups/` under the selected data directory. Only one console job runs at a time. GET the maintenance status until the job ends. The last job report is kept in memory until another job or restart. A restore verifies its source and creates a separate installation under `web-restores/`. Record the returned directory, stop the original service and point `--data-dir` at the new installation to switch. Protect these directories and copy important backups to separate storage. CLI snapshots and scheduled retention remain independent.
 
 A manual backup works while running or stopped. Choose a new private directory outside any published content. Snapshots contain the admin token, all content, device verifiers and, when present, the collaboration database and bootstrap credential, CA key and certificate. The local execution client's `device/` directory is excluded. Back up the host's `collaboration.json`, LiveKit executable, YAML and media secret separately. Treat backups as secrets. Store them on a protected volume with enough free space for the complete database.
@@ -297,13 +350,15 @@ The snapshot includes committed WAL data. Verification checks its file manifest,
 
 For automatic daily backups set `ASH_CLOUD_BACKUP_DIR` to a dedicated private directory in the environment of `up` or `start`. The server checks at startup and hourly, creates at most one managed snapshot per UTC day and keeps the seven newest for that admin key. Manual backups are separate. Failures are reported on stderr or in `service.log` and retried on the next check. Automatic backups are disabled by default.
 
-Before upgrading, stop the service, make and verify a backup, and run the new binary's `admin check`. A stopped full-directory copy including WAL sidecars is also supported. The first start applies pending migrations through schema v6. Databases from before the v1 migration ledger are incompatible. Keep those directories intact and select a fresh empty directory with `--data-dir` or `ASH_CLOUD_DATA`. Each fresh installation has its own CA and credentials.
+Before a manual upgrade, stop the service, make and verify a backup, and run the new binary's `admin check`. A stopped full-directory copy including WAL sidecars is also supported. The first start applies pending migrations through schema v6. Databases from before the v1 migration ledger are incompatible. Keep those directories intact and select a fresh empty directory with `--data-dir` or `ASH_CLOUD_DATA`. Each fresh installation has its own CA and credentials.
 
 After large deletions, SQLite can reuse free pages. To shrink the file, back up first, stop the service and run `./ash-cloud admin vacuum` with ample temporary disk space. It verifies integrity before and after compaction. Deleting `admin.token` while stopped causes the next start to generate a new key and invalidate all paired device credentials.
 
 A fresh server certificate is issued at each LAN start using the persistent local CA. Restart at least annually to renew it.
 
 ## Uninstall
+
+Remove managed startup first with `ash-cloud service uninstall` on Linux or `brew services stop ash-cloud` for a Homebrew service. For package installations, stop any manual server and use `brew uninstall ash-cloud` or `cargo uninstall ash-cloud`. This keeps the data. If you also need to remove server data, review the purge options below before removing the package. The PowerShell installer's user PATH entry can be removed from Windows Environment Variables if no longer needed.
 
 On an execution device, run `./ash-cloud device disconnect` first to revoke the credential and remove it locally. The server purge leaves the private `device/` directory alone.
 

@@ -78,7 +78,12 @@ async fn healthy(instance: &Instance) -> Result<()> {
     );
     Ok(())
 }
-pub async fn up(dir: &Path, port: u16, lan: Option<Ipv4Addr>, qr: bool) -> Result<()> {
+pub async fn up(
+    dir: &Path,
+    port: u16,
+    lan: Option<Ipv4Addr>,
+    pairing_qr: Option<bool>,
+) -> Result<()> {
     prepare(dir)?;
     ensure!(
         !dir.join("cloud.lock").exists() || !locked(dir)?,
@@ -128,7 +133,7 @@ pub async fn up(dir: &Path, port: u16, lan: Option<Ipv4Addr>, qr: bool) -> Resul
             && healthy(&instance).await.is_ok()
         {
             describe(&instance, dir);
-            if lan.is_some() {
+            if let (Some(_), Some(qr)) = (lan, pairing_qr) {
                 show_pairing(&instance, dir, qr).await.context(
                     "Server started, but pairing code unavailable. Retry with ash-cloud pair",
                 )?;

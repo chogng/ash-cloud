@@ -2,7 +2,42 @@
 
 使用分享、文件和协作时，只需在提供服务的电脑上安装。客户端使用带有「设置 → Ash Cloud」的 Ash。要从 Mac 发起 Windows 测试，请直接看[远程测试](#远程测试)。无需 Cloudflare、Docker 或外部数据库。
 
-## 1. 解压到固定目录
+## 1. 安装 Ash Cloud
+
+以下方式任选一种。安装不会自动开放网络端口。先在准备长期运行服务的账户下安装，后续启动、更新、卸载都使用这个账户。
+
+### macOS 和 Linux 一键安装
+
+```sh
+curl -fsSL https://github.com/chogng/ash-cloud/releases/latest/download/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+脚本自动识别平台和架构，下载最新稳定版并核对 SHA-256 和程序版本。默认安装到 `~/.local/bin/ash-cloud`。如果该目录尚未加入 PATH，可将第二行写入当前 Shell 的启动配置。无需 sudo、Rust 或 Node.js。
+
+### Homebrew 安装
+
+```sh
+brew install chogng/tap/ash-cloud
+```
+
+### Windows x64 一键安装
+
+在 PowerShell 中运行以下命令。
+
+```powershell
+irm https://github.com/chogng/ash-cloud/releases/latest/download/install.ps1 | iex
+```
+
+默认安装到 `%LOCALAPPDATA%\Programs\ash-cloud\bin`，并将该目录加入用户 PATH。
+
+两个脚本都拒绝覆盖同名程序。可在安装前设置环境变量 `ASH_CLOUD_VERSION=0.1.0` 指定版本，或用 `ASH_CLOUD_BIN_DIR` 指定绝对路径并自行维护 PATH。也可先查看 [Shell 脚本](https://github.com/chogng/ash-cloud/blob/main/deploy/install.sh) 或 [PowerShell 脚本](https://github.com/chogng/ash-cloud/blob/main/deploy/install.ps1)。已安装的用户请看[更新](#数据与升级)。
+
+新安装用 `ash-cloud up` 启动。已有独立协作服务的用户，请先按下方步骤导入再启动。本文后续示例中的 `./ash-cloud` 和 `.\ash-cloud.exe` 都可以直接写成 `ash-cloud`。
+
+### 手动下载
+
+从 [GitHub Releases](https://github.com/chogng/ash-cloud/releases/latest) 下载对应平台的压缩包，核对 `SHA256SUMS` 后解压到固定目录。macOS 版本使用临时签名，未经 Apple 公证。Windows 版本没有发布者签名。
 
 macOS 通用包适用于 Apple 芯片和 Intel。Linux 服务器用 `uname -m` 查看架构，`x86_64` 选 x64，`aarch64` 选 ARM64。Windows 请选择 x64 包。管理页面和数据库迁移已内置在可执行文件中，部署时只需复制对应平台的程序。
 
@@ -33,6 +68,30 @@ Windows PowerShell
 ```
 
 `up` 自动选择局域网 IPv4 地址，在后台启动 HTTPS 服务，并在终端显示地址、二维码和一次性配对码。只在可信局域网使用，请勿转发到公网。
+
+使用 `ash-cloud status` 查看服务状态，`ash-cloud down` 停止服务。仅本机使用可改用 `ash-cloud up --local`。
+
+### Linux 开机自启
+
+支持 systemd 的 Linux 主机可以使用用户级服务。如果之前执行了 `ash-cloud up`，请先用 `ash-cloud down` 停止，再运行以下命令。
+
+```sh
+ash-cloud service install
+ash-cloud service status
+ash-cloud pair
+```
+
+安装会立即启动，并设置登录自启。服务器需要在无人登录时开机启动，可按需运行 `loginctl enable-linger "$USER"`。该设置作用于当前账户的所有用户服务，卸载 Ash Cloud 时不会自动撤销。
+
+默认每次启动自动检测局域网地址。也可用 `ash-cloud service install --local` 仅监听本机，或用 `ash-cloud service install --lan 192.168.1.10 --port 8976` 固定地址和端口。systemd 不会自动继承交互终端的所有环境变量，需要持久化的配置请单独设置。
+
+| 操作 | 命令 |
+| --- | --- |
+| 启动、停止、重启 | `ash-cloud service start`、`ash-cloud service stop`、`ash-cloud service restart` |
+| 查看日志 | `journalctl --user -u ash-cloud.service` |
+| 停止并移除自启动，保留程序和数据 | `ash-cloud service uninstall` |
+
+使用 Homebrew 时也可以用 `brew services start ash-cloud` 和 `brew services stop ash-cloud` 管理登录自启。同一实例只选一种启动方式。
 
 ## 3. 在 Ash 桌面端配对
 
@@ -280,13 +339,41 @@ ash-cloud remote test win --os windows -- cargo test --locked
 
 ## 数据与升级
 
+### 脚本安装或手动解压
+
+```sh
+ash-cloud update --check
+ash-cloud update
+```
+
+第一条只检查，第二条更新到最新稳定版。也可用 `ash-cloud update --version X.Y.Z` 指定更高的稳定版本。为保护已迁移的数据库，更新命令拒绝降级。
+
+更新前请结束通话和执行任务。程序会先下载、核对 SHA-256 和版本，再停止正在运行的实例。已有数据库时，它会在数据目录的 `update-backups/` 下创建并校验备份，用新版本只读检查数据库，通过后再替换程序。之前运行的实例会使用原端口和地址重新启动，systemd 实例交回用户服务启动。之前停止的实例保持停止。备份含有密钥，不会自动轮换，请妥善保存并定期整理。
+
+需要使用相同的数据目录和环境变量。如果多个实例共用程序，或还运行了设备代理、中继等进程，请先全部停止，分别备份后再更新。
+
+### Homebrew 更新
+
+使用原来的启动方式停服，例如 `ash-cloud down` 或 `brew services stop ash-cloud`。确认每条命令成功后再继续。
+
+```sh
+ash-cloud admin backup "$HOME/ash-cloud-backup-$(date +%Y%m%d-%H%M%S)"
+brew update
+brew upgrade ash-cloud
+ash-cloud admin check
+```
+
+检查通过后再用 `ash-cloud up` 或 `brew services start ash-cloud` 启动。Cargo 安装的版本也应由 Cargo 重新安装。
+
+### 数据目录和手动迁移
+
 默认数据位于 macOS 和 Linux 的 `~/.local/share/ash-cloud`（设置了 `XDG_DATA_HOME` 时用该目录下的 `ash-cloud`），Windows 的 `%LOCALAPPDATA%\Ash Cloud`。可用 `--data-dir` 或 `ASH_CLOUD_DATA` 指定其他目录，各次命令需保持一致。
 
 首次运行 `up` 会自动建表。有完整迁移记录的 v1 至 v5 数据库会升级到 v6，保留原有内容和设备。已有设备不会自动获得执行权限。重置前的开发数据库与新基线不兼容，请保留原目录，改用空目录。若原服务仍占用默认端口，请先停止原服务，或给新服务指定其他端口。
 
 例如，`./ash-cloud up --data-dir ./ash-v6 --port 8976` 会使用独立目录和端口。后续命令也要指定该目录。新实例有独立的证书和凭据，需要重新配对。
 
-升级前请先停服并备份，使用新程序的 `admin check` 只读检查数据库。它会核对迁移记录、实际表结构、索引、触发器、外键、正文摘要、孤立内容、端口、站点入口、容量统计和同步记录的连续性。升级后使用 `admin status` 查看迁移记录和空间使用量。
+手动升级前请先停服并备份，使用新程序的 `admin check` 只读检查数据库。它会核对迁移记录、实际表结构、索引、触发器、外键、正文摘要、孤立内容、端口、站点入口、容量统计和同步记录的连续性。升级后使用 `admin status` 查看迁移记录和空间使用量。
 
 ## 存储与版本管理
 
@@ -321,6 +408,8 @@ ash-cloud remote test win --os windows -- cargo test --locked
 大量删除后 SQLite 会复用空闲页。若要缩小数据库文件，请先备份、停服、预留临时磁盘空间，再运行 `./ash-cloud admin vacuum`。程序会在压缩前后检查完整性。
 
 ## 卸载与清除本机数据
+
+如果设置过自启动，请先运行 `ash-cloud service uninstall` 或 `brew services stop ash-cloud`。使用 Homebrew 或 Cargo 安装时，请停服后分别用 `brew uninstall ash-cloud` 或 `cargo uninstall ash-cloud` 卸载，默认保留数据。需要清除服务端数据时，请先核对下方的 `--purge --keep-binary` 选项。Windows 用户可在卸载后从环境变量中移除安装脚本添加的 PATH 条目。
 
 使用过远程执行的电脑请先运行 `./ash-cloud device disconnect` 撤销设备并清除本机凭据。服务端的卸载和备份只处理服务端数据，执行设备的私有凭据保存在独立的 `device` 目录中。
 

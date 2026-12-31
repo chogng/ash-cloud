@@ -4,7 +4,7 @@ use super::control;
 use anyhow::{Context, Result, ensure};
 use ash_cloud_server::{backup, instance};
 use std::{
-    env, fs,
+    fs,
     io::ErrorKind,
     path::{Path, PathBuf},
 };
@@ -123,7 +123,7 @@ fn remove_empty(dir: &Path) -> Result<()> {
 
 impl Options {
     pub async fn run(self, dir: &Path) -> Result<()> {
-        let exe = env::current_exe()?;
+        let exe = super::update::executable()?;
         // A trailing separator would make symlink_metadata follow a directory link.
         let dir: PathBuf = std::path::absolute(dir)?.components().collect();
         let installed = exists_as(&dir, true)?;
@@ -145,6 +145,16 @@ impl Options {
         } else {
             println!("Keep data in {}", dir.display());
         }
+        if !self.keep_binary
+            && let Err(manager) = super::update::portable(&exe)
+        {
+            if self.yes {
+                return Err(manager);
+            }
+            println!("{manager}");
+            println!("Preview only. Use --purge --keep-binary to remove only the data.");
+            return Ok(());
+        }
         if !self.keep_binary {
             println!(
                 "Remove executable {} (shared by any installations using this path)",
@@ -154,9 +164,6 @@ impl Options {
         if !self.yes {
             println!("Preview only. Add --yes to apply.");
             return Ok(());
-        }
-        if !self.keep_binary {
-            super::update::portable(&exe)?;
         }
         #[cfg(target_os = "linux")]
         ensure!(
