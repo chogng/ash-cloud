@@ -24,10 +24,17 @@
         $name = 'ash-cloud-windows-x64.zip'
         Invoke-WebRequest -UseBasicParsing -Uri "$base/SHA256SUMS" -OutFile "$tmp\sums"
         Invoke-WebRequest -UseBasicParsing -Uri "$base/$name" -OutFile "$tmp\$name"
-        $sha = (Get-FileHash -LiteralPath "$tmp\$name" -Algorithm SHA256).Hash
+        $hasher = [Security.Cryptography.SHA256]::Create()
+        try {
+            $bytes = $hasher.ComputeHash([IO.File]::ReadAllBytes("$tmp\$name"))
+            $sha = [BitConverter]::ToString($bytes).Replace('-', '')
+        } finally {
+            $hasher.Dispose()
+        }
         $entries = @(Get-Content -LiteralPath "$tmp\sums" | Where-Object { $_.EndsWith("  $name") })
         if ($entries.Count -ne 1 -or $entries[0] -ne "$sha  $name") { throw 'SHA-256 verification failed' }
-        Expand-Archive -LiteralPath "$tmp\$name" -DestinationPath "$tmp\release"
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::ExtractToDirectory("$tmp\$name", "$tmp\release")
         $candidate = "$tmp\release\ash-cloud.exe"
         $actual = & $candidate --version
         if ($LASTEXITCODE -ne 0 -or $actual -ne "ash-cloud $version") { throw 'Unexpected binary version' }

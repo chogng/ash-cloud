@@ -24,6 +24,8 @@ def check(dist, root, systemd):
     env.update(ASH_CLOUD_BIN_DIR=str(directory), ASH_TEST_ASSETS=str(source),
                ASH_CLOUD_DATA=str(root / "private data"))
     if windows:
+        # Let each engine find its own modules instead of inheriting pwsh's paths.
+        env.pop("PSMODULEPATH", None)
         bootstrap = r"""
 $ErrorActionPreference = 'Stop'
 function Invoke-WebRequest {
@@ -33,7 +35,8 @@ function Invoke-WebRequest {
 }
 & (Join-Path $env:ASH_TEST_ASSETS 'install.ps1')
 """
-        command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", bootstrap]
+        commands = [[shell, "-NoProfile", "-NonInteractive", "-Command", bootstrap]
+                    for shell in ("powershell.exe", "pwsh.exe")]
     else:
         fetch = root / "curl"
         fetch.write_text("""#!/bin/sh
@@ -43,7 +46,7 @@ cp "$ASH_TEST_ASSETS/${3##*/}" "$2"
 """)
         fetch.chmod(0o755)
         env["PATH"] = str(root) + os.pathsep + env["PATH"]
-        command = ["sh", str(source / "install.sh")]
+        commands = [["sh", str(source / "install.sh")]]
 
     def run(*args, fail=False):
         process = subprocess.run(args, env=env, capture_output=True, text=True, timeout=100)
@@ -51,13 +54,16 @@ cp "$ASH_TEST_ASSETS/${3##*/}" "$2"
             raise RuntimeError((args, process.stdout, process.stderr))
         return process.stdout
 
-    (source / "SHA256SUMS").write_text("0" * 64 + "  missing\n")
-    run(*command, fail=True)
-    assert not binary.exists()
-    shutil.copyfile(dist / "SHA256SUMS", source / "SHA256SUMS")
-    run(*command)
-    run(*command, fail=True)
-    assert run(binary, "--version").strip() == f"ash-cloud {version}"
+    for command in commands:
+        binary.unlink(missing_ok=True)
+        (source / "SHA256SUMS").write_text("0" * 64 + "  missing\n")
+        run(*command, fail=True)
+        assert not binary.exists()
+        shutil.copyfile(dist / "SHA256SUMS", source / "SHA256SUMS")
+        run(*command)
+        run(*command, fail=True)
+        assert run(binary, "--version").strip() == f"ash-cloud {version}"
+        print(f"Passed {command[0]} install, checksum failure and duplicate install")
     run(binary, "update", "--check", "--version", version)
     run(binary, "update", "--version", "0.0.0", fail=True)
     if systemd:

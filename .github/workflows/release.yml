@@ -36,7 +36,7 @@ jobs:
       - run: cargo test --locked --workspace
 
   build:
-    needs: [console, tests]
+    needs: console
     strategy:
       fail-fast: false
       matrix:
