@@ -292,11 +292,7 @@ fn removing_a_member_also_revokes_their_channel_notes() {
 #[test]
 fn proxy_listener_is_collaboration_only_and_persists_on_restart() {
     let tmp = tempfile::tempdir().unwrap();
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = super::next_port_pair();
     let authority = "test.example.ts.net:8444";
     let origin = format!("https://{authority}");
     fs::write(

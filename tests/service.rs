@@ -19,6 +19,23 @@ use uuid::Uuid;
 // installation can allocate that same port to a different site.
 static LOOPBACK_SITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+// Reserve distinct candidates in this test process. Stay outside the site's
+// 18080..28080 range and the usual ephemeral range used by HTTP clients.
+fn next_port_pair() -> u16 {
+    static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+    let base = 64 * (std::process::id() % 125) as u16;
+    for _ in 0..4000 {
+        let offset = NEXT.fetch_add(2, std::sync::atomic::Ordering::Relaxed);
+        let port = 10000 + (base + offset % 8000) % 8000;
+        if TcpListener::bind(("127.0.0.1", port)).is_ok()
+            && TcpListener::bind(("127.0.0.1", port + 1)).is_ok()
+        {
+            return port;
+        }
+    }
+    panic!("No free test ports");
+}
+
 struct Host {
     child: Child,
     dir: tempfile::TempDir,
@@ -42,18 +59,9 @@ impl Host {
         Self::in_dir(lan, tempfile::tempdir().unwrap())
     }
     fn in_dir(lan: Option<String>, tmp: tempfile::TempDir) -> Self {
-        // Give concurrent test binaries different starting ranges. Probing
-        // alone leaves a race between the probe and the child's bind.
-        static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
-        let base = 31000 + 32 * (std::process::id() % 500) as u16;
-        let port = loop {
-            let p = base + NEXT.fetch_add(2, std::sync::atomic::Ordering::Relaxed);
-            if TcpListener::bind(("127.0.0.1", p)).is_ok()
-                && TcpListener::bind(("127.0.0.1", p + 1)).is_ok()
-            {
-                break p;
-            }
-        };
+        // The test client runs outside the CLI process that initializes rustls.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let port = next_port_pair();
         let mut host = Self {
             child: Self::launch(tmp.path(), port, &lan),
             lan,
