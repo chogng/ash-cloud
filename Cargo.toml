@@ -31,6 +31,7 @@ ash-file-access = { git = "https://github.com/chogng/ash.git", rev = "abfdf23670
 ash-async-utils = { git = "https://github.com/chogng/ash.git", rev = "abfdf23670801322c92afa5b35d7bb8d9748a79f", default-features = false }
 ash-sandboxing = { git = "https://github.com/chogng/ash.git", rev = "abfdf23670801322c92afa5b35d7bb8d9748a79f", default-features = false }
 ash-protocol = { git = "https://github.com/chogng/ash.git", rev = "abfdf23670801322c92afa5b35d7bb8d9748a79f", default-features = false }
+ash-process-hardening = { git = "https://github.com/chogng/ash.git", rev = "abfdf23670801322c92afa5b35d7bb8d9748a79f" }
 livekit-api = { package = "ash-livekit-api", git = "https://github.com/chogng/ash.git", rev = "abfdf23670801322c92afa5b35d7bb8d9748a79f" }
 livekit-sdk-api = { package = "livekit-api", version = "=0.12.3", default-features = false, features = ["services", "rustls-tls-webpki-roots"] }
 livekit-protocol = { version = "=0.13.0", default-features = false }
@@ -97,6 +98,7 @@ tar = { version = "0.4", default-features = false }
 trash = { version = "5.4.2", default-features = false, features = ["freedesktop"] }
 
 [target.'cfg(windows)'.dependencies]
+ash-process-hardening.workspace = true
 self-replace = "1.5.1"
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 

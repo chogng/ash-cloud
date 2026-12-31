@@ -79,6 +79,7 @@ jobs:
           key: release-${{ matrix.target }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
           restore-keys: |
             release-${{ matrix.target }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+            release-${{ matrix.target }}-
       - name: Build native CLI
         shell: bash
         run: ./deploy/build-target.sh "$TARGET" -p ash-cloud
@@ -91,6 +92,7 @@ jobs:
 
   package:
     needs: build
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -106,6 +108,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       PLATFORM: ${{ matrix.platform }}
+      PYTHONUNBUFFERED: "1"
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v7

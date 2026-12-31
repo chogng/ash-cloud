@@ -82,10 +82,12 @@ cp "$ASH_TEST_ASSETS/${3##*/}" "$2"
         run(binary, "status", fail=True)
     print("Passed installer, bad checksum, reinstall, version and downgrade checks")
     for options in ([], ["--auto"]):
+        print("Testing LAN mode" if options else "Testing loopback and removal", flush=True)
         subprocess.run([sys.executable, Path(__file__).with_name("smoke.py"), binary, *options],
-                       check=True, env=env)
+                       check=True, env=env, timeout=180)
+    print("Testing execution devices", flush=True)
     subprocess.run([sys.executable, Path(__file__).with_name("device_smoke.py"), binary],
-                   check=True, env=env)
+                   check=True, env=env, timeout=180)
 
 
 if __name__ == "__main__":

@@ -243,6 +243,7 @@ dependencies = [
  "ash-cloud-storage",
  "ash-exec-server",
  "ash-file-access",
+ "ash-process-hardening",
  "ash-protocol",
  "ash-sandboxing",
  "ash-secrets",
@@ -826,6 +827,16 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "zip",
+]
+
+[[package]]
+name = "ash-process-hardening"
+version = "0.1.0"
+source = "git+https://github.com/chogng/ash.git?rev=abfdf23670801322c92afa5b35d7bb8d9748a79f#abfdf23670801322c92afa5b35d7bb8d9748a79f"
+dependencies = [
+ "ctor",
+ "libc",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1659,6 +1670,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctor"
+version = "0.6.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "424e0138278faeb2b401f174ad17e715c829512d74f3d1e81eb43365c2e0590e"
+dependencies = [
+ "ctor-proc-macro",
+ "dtor",
+]
+
+[[package]]
+name = "ctor-proc-macro"
+version = "0.0.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "52560adf09603e58c9a7ee1fe1dcb95a16927b17c127f0ac02d6e768a0e25bc1"
+
+[[package]]
 name = "ctr"
 version = "0.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1796,6 +1823,21 @@ name = "downcast-rs"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
+
+[[package]]
+name = "dtor"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "404d02eeb088a82cfd873006cb713fe411306c7d182c344905e101fb1167d301"
+dependencies = [
+ "dtor-proc-macro",
+]
+
+[[package]]
+name = "dtor-proc-macro"
+version = "0.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f678cf4a922c215c63e0de95eb1ff08a958a81d47e485cf9da1e27bf6305cfa5"
 
 [[package]]
 name = "dunce"

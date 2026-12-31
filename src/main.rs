@@ -145,6 +145,10 @@ enum Command {
     },
 }
 fn main() -> Result<ExitCode> {
+    // Windows otherwise passes redirected CLI pipes to the long-lived server,
+    // even when its own stdout and stderr are directed to service.log.
+    #[cfg(windows)]
+    ash_process_hardening::initialize()?;
     let args = Args::parse();
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     // SSH commands never need a Cloud installation, its tokens or its listeners.
