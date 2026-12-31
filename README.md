@@ -10,7 +10,7 @@ sessions. Both deployments leave the LAN console and pairing routes private.
 
 [中文快速开始](QUICKSTART.zh-CN.md) · [Architecture](docs/architecture.md) · [Pairing v1](docs/pairing-v1.md) · [Collaboration and LiveKit](docs/collaboration.md)
 
-Only the hosting device needs this CLI. Extract the matching archive to a stable directory. The binary includes the console and SQLite. No build tools are required to run it.
+For hosting, only the server needs this CLI. [Running commands and tests through Cloud](#test-a-local-change-on-another-computer) is available in Ash Desktop builds with the Cloud device component, or via the CLI on both computers. Extract the matching archive to a stable directory. The binary includes the console and SQLite. No build tools are required to run it.
 
 | Host | Package | Executable |
 | --- | --- | --- |
@@ -80,7 +80,7 @@ Discovery is limited to private IPv4 interfaces. In LAN mode, the service listen
 
 ### External browsers and link recipients
 
-Pairing is scoped to Ash Desktop and leaves the operating system trust store unchanged. External browsers need separate certificate trust for HTTPS links. Never give a reader the pairing code.
+Pairing scopes certificate trust to the client and leaves the operating system trust store unchanged. External browsers need separate certificate trust for HTTPS links. Never give a reader the pairing code.
 
 1. Transfer **only** `ash-cloud-ca.crt` from the server's data directory to the device using a trusted channel. Compare the SHA-256 fingerprint with the server if needed using `openssl x509 -in ash-cloud-ca.crt -noout -fingerprint -sha256`. Never distribute `ca.key`, `admin.token` or the database.
 2. Trust the certificate in the client OS or browser used to open the links. On macOS, import into the login keychain and enable SSL trust for this certificate. On Windows, import into the current user's Trusted Root Certification Authorities store. Only install a root from a server you control. Ash Cloud never changes system trust settings automatically.
@@ -95,7 +95,7 @@ curl --cacert ash-cloud-ca.crt -i https://192.168.1.10:8876/health
 
 ## Use the CLI
 
-The CLI works on the server and contacts its loopback API directly. It reads the admin key from the data directory and prints JSON. An agent can call these commands without embedding the key in prompts or scripts.
+The following content commands run on the server and contact its loopback API directly. It reads the admin key from the data directory and prints JSON. An agent can call these commands without embedding the key in prompts or scripts.
 
 ```sh
 ./ash-cloud share report.md --title "Weekly report" --ttl 86400
@@ -111,6 +111,87 @@ The management page supports the same operations, plus expiration edits, revocat
 - **Share** handles Markdown notes, immutable chat snapshots and sandboxed Ash HTML exports. The existing Ash v1 client supplies a per-link owner credential. Any reachable LAN client can create a new snapshot using the Ash protocol. The server limits non-admin writes to 60 per minute per source IP and limits the combined size of live snapshots to 512 MiB. Duplicate snapshots count once per link toward that limit. Identical bodies share one stored copy until the last reference is released. Chat and note JSON are limited to 1 MiB, chat to 2,000 messages, and HTML exports to 64 pages and 4 MiB. Expiry is checked on reads and an automatic cleanup runs every minute.
 - **Sites** serves static output including JavaScript. Build locally and inspect the output for secrets. Publish a single HTML file or a directory containing `index.html`. The CLI skips dotfiles and `node_modules`, rejects links and special files, and requires `--update` to overwrite an existing deployment. Each site uses its own origin and a stable port starting at 18080. Anyone on the trusted network who can reach the site can read its assets. A publish replaces the entire manifest in one transaction, retaining earlier versions according to the configured policy. SHA-256 deduplication saves disk space. Each upload sends the full build. SPA mode falls back to the index on HTML navigation. Server execution and service workers are disabled.
 - **Files** stores private downloads until a link is created. Creating another link invalidates its predecessor. Downloads are served as attachments. One upload or site build is limited to 64 MiB. A site accepts up to 2,048 files.
+
+## Test a local change on another computer
+
+Run commands on Windows from a Mac through one trusted LAN Cloud host. This can be the Mac itself. Use execution protocol v2 on the host and both clients. Existing execution pairings remain valid. Both devices make outbound connections to the main HTTPS port. No SSH setup or additional inbound listener is required.
+
+Start the host with `./ash-cloud up`. In the [local console](http://127.0.0.1:8876/#devices) choose **设备管理 → 添加执行设备**. Use one account, such as `studio`, and a different name for each machine. This account is local to the Cloud installation. Desktop sign-in and content-management credentials carry no execution authority.
+
+### Ash Desktop
+
+Use Settings → Ash Cloud → Remote execution on each computer. Enroll each device once with a separate code from the host console. Inbound access is off by default. On the target, choose the controller, verify its full ID in the native prompt and allow access until revoked. This permits **arbitrary programs with the signed-in OS user’s privileges**. Use a dedicated unprivileged account. Grant the reverse direction separately if needed. One target accepts one controller and one running job at a time.
+
+On the controller, select the execution environment, enter a program with literal arguments and choose **Test Git project** for a tracked snapshot or **Run command** for the remote home directory. The command palette also offers both actions. The selection applies to Cloud commands and tests. Recent jobs show output and exit codes and support cancellation. Once a job appears, the controller can disconnect. The host and both clients must support execution protocol v2.
+
+The desktop stores the execution credential, selected target and grant using machine-local encryption. The Windows tray keeps an authorized target online after closing the last window. Login startup is an existing optional setting. Quitting the target stops its jobs and discards logs. Starting Ash restores the grant until revoked. A new device ID always needs new consent. The CLI and desktop register separate execution identities. Choose one enrollment method per device name.
+
+### Command-line enrollment
+
+1. Create `studio/mac` in the console or run `./ash-cloud pair --account studio --name mac` on the host. On the Mac run `./ash-cloud device connect https://192.168.1.10:8876` with the actual LAN address shown. Enter the code when prompted.
+2. After the Mac connects, create `studio/win` or run `./ash-cloud pair --account studio --name win`. In Windows PowerShell run `.\ash-cloud.exe device connect https://192.168.1.10:8876` with the same address and enter the new code. Codes are single use, last five minutes and replace any pending code.
+3. On Windows verify the controller with `.\ash-cloud.exe device list`. Run `.\ash-cloud.exe device serve --allow mac` as a dedicated, unprivileged user. For an explicit ID, copy the command from **远程执行** in the console. Leave the terminal open until done.
+
+**This grants the selected device full command execution as the current OS user.** The grant binds to the device ID for the life of this process. Use `--dir` for the starting directory of ordinary commands and `--timeout` for a per-job limit in seconds (default 3600, maximum 43200, including upload and checkout). One job runs at a time. Cloud relays the commands, code and results over two TLS connections and can see their contents. The relay does not persist them. The target reconnects after a temporary outage without replaying interrupted jobs.
+
+On the Mac, use `exec` for a program already on Windows and `test` for a private checkout of your local working tree. Both machines need recent Git for `test`. Install test tools on Windows. The CLI returns stdout, stderr and process status. Use the actual project path in place of `../ash`.
+
+```sh
+./ash-cloud device list
+./ash-cloud device exec win --os windows -- git --version
+./ash-cloud device test win --repo ../ash --os windows --dry-run -- cargo test --locked
+./ash-cloud device test win --repo ../ash --os windows -- cargo test --locked
+```
+
+Cloud accepts packs up to 512 MiB. See [snapshot behavior](#snapshot-behavior) for file selection and dependency setup. The CLI saves one identity per data directory under `device/`. Keep it private. Use `device disconnect` to revoke the current identity and clear the saved connection. For an unreachable host, `device disconnect --local-only` clears local credentials only. Revoke the old device on the host separately. Revocation ends the grant as soon as the target receives the notice or revalidates membership on reconnect. To stop a job while the target is offline, press Ctrl+C on the target. Reusing a name never transfers a running grant.
+
+### Recover a job after disconnecting
+
+Wait for the target to acknowledge startup with a job ID before closing the Mac. Both `device exec` and `device test` accept `--detach`, which prints the ID to stdout and returns immediately after startup. Use `--os windows` to reject a different OS before transferring the command or snapshot. Devices never fall back to executing locally.
+
+```sh
+job=$(./ash-cloud device test win --repo ../ash --os windows --detach -- cargo test --locked)
+./ash-cloud device jobs win
+./ash-cloud device resume win "$job"
+echo $?
+```
+
+- The target keeps running the accepted job even if the controller and Cloud host both go offline. A connected observer tries to reconnect for 30 seconds after detecting an interruption. Ctrl+C on the controller detaches the observer.
+- After opening a new terminal, get the ID from `device jobs win`. The list is newest first. A running job has a null `outcome`. If startup confirmation was lost, check the list before submitting again.
+- `device resume win JOB_ID` replays retained stdout and stderr, follows live output and returns the remote exit code. Add `--from BYTES` to skip a known prefix counted across both streams. Use `device cancel win JOB_ID` to stop a running job.
+- Keep Windows awake and leave `device serve` open. It holds up to eight jobs in memory for an hour after completion. Each log retains the latest 8 MiB or 8192 chunks, whichever limit is reached first. A warning reports missing bytes. Stopping the runner ends its grant, terminates active work and discards this history.
+
+### Optional direct SSH connection
+
+You can also connect directly through OpenSSH without a running Cloud service. Job recovery is specific to the Cloud device commands.
+
+1. Install a recent Git and this version of `ash-cloud` on both computers. Put the target binary and test tools on the SSH account's noninteractive `PATH`. For Windows, enable [OpenSSH Server](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse) and set up [key authentication](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_keymanagement) for a dedicated, non-administrator test account.
+2. Configure an alias such as `win` in the Mac's `~/.ssh/config` or replace it with `user@hostname`. Use `ash-cloud ssh win` to sign in and verify the host key against the Windows machine. Exit the session. Check and test require an already trusted host and noninteractive authentication.
+3. From the local project, check the target, preview what will be sent and start a test.
+
+```sh
+ash-cloud remote check win
+ash-cloud remote test win --os windows --dry-run -- cargo test --locked
+ash-cloud remote test win --os windows -- cargo test --locked
+```
+
+The SSH check prints the target OS, architecture, Git and helper versions.
+
+### Snapshot behavior
+
+For both transports, the OS guard stops a mismatch before any source is sent. Use `--repo ../ash` to select another repository. A path inside the repository still selects its entire tree. The temporary checkout includes the current contents of tracked files, staged additions and deletions. Untracked files are skipped by default. Review the list with `--dry-run` and stage specific files or add `--include-untracked` to send all non-ignored new files. Already tracked secrets are included even when an ignore rule matches. Keep credentials outside the tree.
+
+The target checks out a synthetic root commit. The source repository's history and remotes stay on the sender. Keep local dependencies and build products ignored. Submodules and nested repositories are rejected when present in the snapshot.
+
+**Repeat Cloud tests.** The first test uploads a complete tree. When both helpers and the relay support incremental sync, subsequent tests send only changed Git objects, including the directory changes for deletes and renames. An identical tree needs no pack. The CLI reports the sync mode and compressed bytes. The controller records Git object IDs under `snapshot-index/` in its data directory. A missing baseline falls back to a full transfer. With an older relay or helper, each run uses a disposable full checkout.
+
+The authorized runner keeps the two most recently completed project checkouts. Each is scoped to the device pair, local repository path and tracked-only or include-untracked selection. The runner restores source files and removes other generated files before each test. Common dependency and build directories such as `node_modules/`, `target/`, `.venv/` and `.gradle/` stay in place when recognized dependency inputs are unchanged. Changes to files such as `package.json`, `pnpm-lock.yaml`, `Cargo.lock` or `pyproject.toml` clear those caches. Run the project's setup on the target when needed. A command that always reinstalls dependencies still does so. A relay or sender reconnect preserves the checkout while the runner stays alive. Ending the grant or restarting the runner drops it. Cancelled and timed-out jobs discard their checkout.
+
+**SSH tests.** Each run sends a full pack to a disposable checkout. For repeated Rust builds on a trusted project, pass a dedicated target directory such as `-- cargo test --locked --target-dir C:/build-cache/ash`. Keep separate caches for different projects.
+
+The command after `--` receives literal arguments and runs from the repository root with closed stdin. For multiple steps, invoke a checked-in script such as `-- powershell.exe -NoProfile -NonInteractive -File scripts/test.ps1`. The target account has normal OS permissions. The temporary directory protects existing checkouts from synchronization changes, but does not sandbox code. Use trusted code and a trusted target.
+
+Output streams back to the caller. Exit codes 0–255 pass through. Larger or negative codes are reported as failures with the original value. SSH removes its temporary checkout on normal completion. A broken connection reports an error without retrying the command. Check the target before rerunning because work may still be running and an interrupted process can leave a temporary directory. This mode is intended for command-line tests. Tests requiring a signed-in desktop may need an interactive runner.
 
 ## Manage this installation
 
@@ -166,6 +247,12 @@ All management calls for Sites, Files, `GET /v1/info`, `GET /v1/sync` and `GET /
 | `PATCH /v1/admin/devices/{id}` | Same local access. Send `{"label":"Studio laptop"}` with 1 to 64 characters. |
 | `DELETE /v1/admin/devices/{id}` | Same local access. Revokes one credential. Returns 204 or 404 for an unknown ID. |
 | `POST /v1/pair/code` | Loopback only. Requires the original admin token. Rotates the short-lived pairing code. |
+| `POST /v1/pair/device-code` | Loopback master only. Bind a single-use execution code to an account and device name. |
+| `POST /v1/pair/device` | LAN HTTPS only. Redeem a device code for a separate execution credential. |
+| `GET /v1/execution/devices` | LAN HTTPS, execution credential only. Returns the caller and same-account peers, including any grants to this caller. |
+| `DELETE /v1/execution/device` | LAN HTTPS, execution credential only. Revoke the calling device. |
+| `GET /v1/execution/serve/{controller}?os=windows&version=2` | LAN WSS. Register the target and allow one controller ID in the same account for this connection. |
+| `GET /v1/execution/run/{target}` | LAN WSS. Start, list, read or cancel jobs on a connected target that explicitly granted access to the caller. |
 | `GET /v1/pair` | LAN HTTPS only. Returns the public CA and a proof bound to the origin, active leaf certificate and CA. |
 | `POST /v1/pair` | LAN HTTPS only. Redeems the verified code once, issuing an independent device token and public `deviceId`. |
 | `GET /health` | 204 with `X-Ash-Share-Protocol: 1`. The adjacent private port also returns `X-Ash-Share-Mode: private`. |
@@ -197,7 +284,7 @@ The share, site, file and device list endpoints accept `?limit=100&offset=0`. Th
 
 **数据库** manages web snapshots in `web-backups/` under the selected data directory. Only one console job runs at a time. GET the maintenance status until the job ends. The last job report is kept in memory until another job or restart. A restore verifies its source and creates a separate installation under `web-restores/`. Record the returned directory, stop the original service and point `--data-dir` at the new installation to switch. Protect these directories and copy important backups to separate storage. CLI snapshots and scheduled retention remain independent.
 
-A manual backup works while running or stopped. Choose a new private directory outside any published content. Snapshots contain the admin token, all content, device credentials and, when present, the collaboration database and bootstrap credential, CA key and certificate. Back up the host's `collaboration.json`, LiveKit executable, YAML and media secret separately. Treat backups as secrets. Store them on a protected volume with enough free space for the complete database.
+A manual backup works while running or stopped. Choose a new private directory outside any published content. Snapshots contain the admin token, all content, device verifiers and, when present, the collaboration database and bootstrap credential, CA key and certificate. The local execution client's `device/` directory is excluded. Back up the host's `collaboration.json`, LiveKit executable, YAML and media secret separately. Treat backups as secrets. Store them on a protected volume with enough free space for the complete database.
 
 ```sh
 ./ash-cloud admin backup ./private-snapshots/before-upgrade
@@ -210,13 +297,15 @@ The snapshot includes committed WAL data. Verification checks its file manifest,
 
 For automatic daily backups set `ASH_CLOUD_BACKUP_DIR` to a dedicated private directory in the environment of `up` or `start`. The server checks at startup and hourly, creates at most one managed snapshot per UTC day and keeps the seven newest for that admin key. Manual backups are separate. Failures are reported on stderr or in `service.log` and retried on the next check. Automatic backups are disabled by default.
 
-Before upgrading, stop the service, make and verify a backup, and run the new binary's `admin check`. A stopped full-directory copy including WAL sidecars is also supported. The first start applies pending migrations through schema v5. Databases from before the v1 migration ledger are incompatible. Keep those directories intact and select a fresh empty directory with `--data-dir` or `ASH_CLOUD_DATA`. Each fresh installation has its own CA and credentials.
+Before upgrading, stop the service, make and verify a backup, and run the new binary's `admin check`. A stopped full-directory copy including WAL sidecars is also supported. The first start applies pending migrations through schema v6. Databases from before the v1 migration ledger are incompatible. Keep those directories intact and select a fresh empty directory with `--data-dir` or `ASH_CLOUD_DATA`. Each fresh installation has its own CA and credentials.
 
 After large deletions, SQLite can reuse free pages. To shrink the file, back up first, stop the service and run `./ash-cloud admin vacuum` with ample temporary disk space. It verifies integrity before and after compaction. Deleting `admin.token` while stopped causes the next start to generate a new key and invalidate all paired device credentials.
 
 A fresh server certificate is issued at each LAN start using the persistent local CA. Restart at least annually to renew it.
 
 ## Uninstall
+
+On an execution device, run `./ash-cloud device disconnect` first to revoke the credential and remove it locally. The server purge leaves the private `device/` directory alone.
 
 Run `./ash-cloud uninstall` to preview the executable and data paths. Include the same `--data-dir` or `ASH_CLOUD_DATA` used at startup. Add `--purge` to preview the local files marked for permanent deletion. Review the plan and [back up](#backup-and-updates) anything needed for recovery first. On Windows use `.\ash-cloud.exe`.
 
@@ -234,7 +323,7 @@ The [workspace architecture](docs/architecture.md) separates sixteen Rust librar
 
 For frontend development, use Node.js 22 or newer, then run `npm ci --prefix admin` and `npm run build --prefix admin` before rebuilding Rust. Commit the generated `admin/dist/app.js` with the React and TypeScript sources. The build type-checks the console and tests cursor handling. Normal Cargo builds and installed binaries use the embedded assets without Node.js.
 
-A current stable Rust toolchain, a native C toolchain and CMake are required. Cargo fetches the shared Ash collaboration libraries from a pinned Git revision. A sibling checkout is only needed for the optional desktop compatibility scripts. On Windows use a Visual Studio developer shell with the C++ build tools and Windows SDK. Run `cargo build --release --locked` or `cargo install --path . --locked`. The checkout launcher `./ash-cloud build` builds the native executable on Unix.
+Use rustup with the repository’s `rust-toolchain.toml`, a native C toolchain and CMake. Cargo fetches the shared Ash execution and collaboration libraries from a pinned Git revision. A sibling checkout is only needed for the optional desktop compatibility scripts. On Windows use a Visual Studio developer shell with the C++ build tools and Windows SDK. Run `cargo build --release --locked` or `cargo install --path . --locked`. The checkout launcher `./ash-cloud build` builds the native executable on Unix.
 
 For packaging from macOS, install the Rust targets below, Xcode command line tools, Zig and MinGW-w64. The build uses the existing Rustls provider, bundled SQLite and the self-contained musl linker on Linux. The Windows GNU build uses the assembly objects shipped with aws-lc-sys. No provider credentials are needed.
 
@@ -263,6 +352,6 @@ node scripts/check-sync.mjs
 node scripts/check-pairing.mjs
 ```
 
-On Windows run `python scripts/smoke.py target/release/ash-cloud.exe`. The smoke test runs the standalone binary in temporary storage, exercises lifecycle commands, publishes content, then checks persistence across a restart. Pass `--auto` to test automatic selection, authenticated TLS pairing, code replacement, replay rejection and single-device revocation across a restart. Add `--discovery` on an isolated LAN host with UDP 48876 free. A manual workflow in `.github/workflows/native-tests.yml` runs the native suite on all three systems.
+On Windows run `python scripts/smoke.py target/release/ash-cloud.exe`. The smoke test runs the standalone binary in temporary storage, exercises lifecycle commands, publishes content, then checks persistence across a restart. Pass `--auto` to test automatic selection, authenticated TLS pairing, code replacement, replay rejection and single-device revocation across a restart. Add `--discovery` on an isolated LAN host with UDP 48876 free. Run `python3 scripts/device_smoke.py target/release/ash-cloud` for a local four-device simulation covering authorization, snapshot transfers, offline completion, log recovery, timeout and revocation. Add `--cargo` to exercise real offline Cargo artifact reuse. Device names in this test are labels. Each process reports the actual host OS. With the adjacent Ash checkout and its JavaScript dependencies installed, `node scripts/check-desktop.mjs target/debug/ash-cloud` runs the actual desktop settings model, sessions IPC and native helper against a temporary installation. It substitutes native dialogs and the credential vault. A manual workflow in `.github/workflows/native-tests.yml` runs the native suite on all three systems.
 
 The opt-in Rust test uses a temporary data directory and HTTPS listeners on the assigned LAN address. It validates the server using the generated CA, tests the three modules and restarts the process. The pairing test exercises real terminal QR decoding with the Ash client. `check-ash.sh` uses the adjacent Ash checkout, its installed esbuild, and Node to run the existing Worker test file against a disposable local server. The first two cases use HTTP and the remaining three test the original in-memory implementation.

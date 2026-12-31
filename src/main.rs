@@ -3,7 +3,7 @@ use anyhow::Result;
 use ash_cloud_protocol::{DEFAULT_TTL_SECONDS, MAX_TTL_SECONDS};
 use clap::{Parser, Subcommand};
 use cli::control;
-use std::{net::Ipv4Addr, path::PathBuf};
+use std::{net::Ipv4Addr, path::PathBuf, process::ExitCode};
 
 #[derive(Parser)]
 #[command(
@@ -17,10 +17,10 @@ struct Args {
     #[arg(long,global=true,default_value_t=8876,value_parser=clap::value_parser!(u16).range(1024..65535))]
     port: u16,
     #[command(subcommand)]
-    command: Command,
+    command: Action,
 }
 #[derive(Subcommand)]
-enum Command {
+enum Action {
     /// Forward encrypted frames between a desktop and the trusted phone site.
     MobileRelay {
         #[arg(long, env = "ASH_CLOUD_MOBILE_RELAY_ORIGIN")]
@@ -37,6 +37,27 @@ enum Command {
         #[arg(long)]
         assets: PathBuf,
     },
+    /// Connect devices to a Cloud account and run commands through Cloud without SSH.
+    Device {
+        #[command(subcommand)]
+        action: cli::device::DeviceCommand,
+    },
+    /// Open an interactive login using the system SSH client.
+    Ssh {
+        /// SSH config alias or [user@]hostname.
+        host: String,
+    },
+    /// Check an SSH host or test a local Git snapshot on it.
+    Remote {
+        #[command(subcommand)]
+        action: cli::remote::Remote,
+    },
+    #[command(flatten)]
+    Local(Command),
+}
+
+#[derive(Subcommand)]
+enum Command {
     /// Start loopback HTTP and, when enabled, private-network HTTPS.
     Start {
         /// Bind HTTPS on this LAN IPv4 address in addition to loopback HTTP.
@@ -57,6 +78,12 @@ enum Command {
     },
     /// Replace the current pairing code for the running LAN server.
     Pair {
+        /// Issue a device-only invite for this Cloud account instead of a content invite.
+        #[arg(long, requires = "name", conflicts_with = "qr")]
+        account: Option<String>,
+        /// Unique device name within the account, for example mac or win.
+        #[arg(long, requires = "account")]
+        name: Option<String>,
         /// Include the pairing QR even when stdout is redirected.
         #[arg(long)]
         qr: bool,
@@ -103,37 +130,78 @@ enum Command {
         ttl: u32,
     },
 }
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<ExitCode> {
     let args = Args::parse();
-    let dir = match args.data_dir {
-        Some(dir) => dir,
-        None => control::default_dir()?,
-    };
-    let local = || cli::Local::new(&dir, args.port);
-    let value = match args.command {
-        Command::MobileRelay {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    // SSH commands never need a Cloud installation, its tokens or its listeners.
+    let code = match args.command {
+        Action::MobileRelay {
             origin,
             client_origin,
         } => {
-            return ash_cloud_server::start_mobile_relay(args.port, origin, client_origin).await;
+            tokio::runtime::Runtime::new()?.block_on(ash_cloud_server::start_mobile_relay(
+                args.port,
+                origin,
+                client_origin,
+            ))?;
+            return Ok(ExitCode::SUCCESS);
         }
-        Command::MobileWeb {
+        Action::MobileWeb {
             origin,
             relay_origin,
             assets,
         } => {
-            return ash_cloud_server::start_mobile_web(args.port, origin, relay_origin, assets)
-                .await;
+            tokio::runtime::Runtime::new()?.block_on(ash_cloud_server::start_mobile_web(
+                args.port,
+                origin,
+                relay_origin,
+                assets,
+            ))?;
+            return Ok(ExitCode::SUCCESS);
         }
+        Action::Device { action } => action.run(args.data_dir)?,
+        Action::Ssh { host } => cli::remote::login(&host)?,
+        Action::Remote { action } => action.run()?,
+        Action::Local(command) => {
+            local_command(command, args.data_dir, args.port)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+    };
+    // Windows process codes such as 0xC0000000 must not truncate to success on Unix.
+    Ok(match u8::try_from(code) {
+        Ok(code) => ExitCode::from(code),
+        Err(_) => {
+            eprintln!("Remote process exited with code {code} (0x{code:08x})");
+            ExitCode::FAILURE
+        }
+    })
+}
+
+#[tokio::main]
+async fn local_command(command: Command, data_dir: Option<PathBuf>, port: u16) -> Result<()> {
+    let dir = match data_dir {
+        Some(dir) => dir,
+        None => control::default_dir()?,
+    };
+    let local = || cli::Local::new(&dir, port);
+    let value = match command {
         Command::Up { lan, local, qr } => {
             let lan = match (lan, local) {
                 (None, false) => Some(cli::lan::detect_lan()?),
                 _ => lan,
             };
-            return control::up(&dir, args.port, lan, qr).await;
+            return control::up(&dir, port, lan, qr).await;
         }
-        Command::Pair { qr } => return control::pair(&dir, qr).await,
+        Command::Pair { qr, account, name } => {
+            if let Some((account, name)) = account.zip(name) {
+                return control::pair_device(
+                    &dir,
+                    ash_cloud_protocol::execution::Enrollment { account, name },
+                )
+                .await;
+            }
+            return control::pair(&dir, qr).await;
+        }
         Command::Admin { action } => action.execute(&dir).await?,
         Command::Status => return control::status(&dir).await,
         Command::Down => return control::down(&dir).await,
@@ -153,7 +221,7 @@ async fn main() -> Result<()> {
             return Ok(());
         }
         Command::Start { lan } => {
-            return ash_cloud_server::start(&dir, lan, args.port).await;
+            return ash_cloud_server::start(&dir, lan, port).await;
         }
         Command::Publish {
             name,

@@ -1,5 +1,6 @@
 //! Single-owner installation. Pairing grants content access, never device management.
 use ash_cloud_auth::{Credentials, Pairing, PairingError, new_token, valid_token};
+use ash_cloud_protocol::execution::Device as Identity;
 pub use ash_cloud_storage::devices::Device;
 use ash_cloud_storage::{self as storage, Actor, Db, now};
 
@@ -67,6 +68,39 @@ impl Accounts {
         Ok(Grant { id, token })
     }
 
+    /// Separate verifier domains keep execution identities out of all content
+    /// endpoints and keep ordinary paired credentials out of the relay.
+    pub async fn enroll(&self, pairing: &Pairing, code: &str) -> Result<Grant, Error> {
+        let enrollment = pairing.consume_device(code)?;
+        let token = new_token();
+        let verifier = self.keys.execution_verifier(&token);
+        let id = self
+            .db
+            .run(move |tx| {
+                let id = tx.pair_device(&verifier, now())?;
+                tx.enroll_device(&id, &enrollment.account, &enrollment.name)?;
+                Ok(id)
+            })
+            .await?;
+        Ok(Grant { id, token })
+    }
+
+    pub async fn execution_device(&self, token: &str) -> storage::Result<Option<Identity>> {
+        if !valid_token(token) || self.is_master(token) {
+            return Ok(None);
+        }
+        let verifier = self.keys.execution_verifier(token);
+        self.db
+            .run(move |tx| {
+                let Some(id) = tx.device_authorized(&verifier, now())? else {
+                    return Ok(None);
+                };
+                let (account, name) = tx.device_account(&id)?;
+                Ok(Some(Identity { id, account, name }))
+            })
+            .await
+    }
+
     pub async fn devices(&self) -> storage::Result<Vec<Device>> {
         self.db.run(|tx| tx.devices()).await
     }
@@ -89,6 +123,62 @@ impl Accounts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn execution_invitations_bind_an_account_without_content_authority() {
+        use ash_cloud_protocol::execution::Enrollment;
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("cloud.sqlite3")).unwrap();
+        let master = new_token();
+        let accounts = Accounts::new(db, Credentials::new(master.clone()).unwrap());
+        let pairing = Pairing::new("ca".into(), "leaf".into());
+        let regular = pairing.issue().unwrap().replace('-', "");
+        assert!(accounts.enroll(&pairing, &regular).await.is_err());
+        let content = accounts.pair(&pairing, &regular).await.unwrap();
+        for token in [&master, &content.token] {
+            assert!(accounts.execution_device(token).await.unwrap().is_none());
+        }
+        let issue = |account: &str| {
+            pairing
+                .issue_device(Enrollment {
+                    account: account.into(),
+                    name: "mac".into(),
+                })
+                .unwrap()
+                .replace('-', "")
+        };
+        let code = issue("studio");
+        assert!(accounts.pair(&pairing, &code).await.is_err());
+        let grant = accounts.enroll(&pairing, &code).await.unwrap();
+        assert!(accounts.enroll(&pairing, &code).await.is_err());
+        assert!(!accounts.authorize(&grant.token).await.unwrap());
+        assert!(matches!(
+            accounts.enroll(&pairing, &issue("studio")).await,
+            Err(Error::Storage(storage::Error::DeviceNameTaken))
+        ));
+        assert_eq!(accounts.devices().await.unwrap().len(), 2);
+        accounts
+            .rename(grant.id.clone(), "other/mac".into())
+            .await
+            .unwrap();
+        let me = accounts
+            .execution_device(&grant.token)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((me.account.as_str(), me.name.as_str()), ("studio", "mac"));
+        accounts.enroll(&pairing, &issue("other")).await.unwrap();
+        accounts.revoke(grant.id.clone()).await.unwrap();
+        assert!(
+            accounts
+                .execution_device(&grant.token)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let replacement = accounts.enroll(&pairing, &issue("studio")).await.unwrap();
+        assert_ne!(replacement.id, grant.id);
+    }
 
     #[tokio::test]
     async fn a_grant_can_be_named_and_revoked_but_never_becomes_master() {

@@ -1,7 +1,7 @@
 //! Installation credentials and pairing proofs. No database or HTTP dependencies.
 mod pairing;
 use hmac::{Hmac, Mac};
-pub use pairing::{Pairing, PairingError};
+pub use pairing::{Pairing, PairingError, verify_challenge};
 use sha2::Sha256;
 use std::sync::Arc;
 use subtle::ConstantTimeEq;
@@ -29,6 +29,10 @@ impl Credentials {
     pub fn is_master(&self, token: &str) -> bool {
         bool::from(self.0.as_bytes().ct_eq(token.as_bytes()))
     }
+    pub fn execution_verifier(&self, token: &str) -> String {
+        mac(&self.0, &format!("ash-cloud-execution-v1\n{token}"))
+    }
+
     /// Changing the master key invalidates every device verifier.
     pub fn verifier(&self, token: &str) -> String {
         mac(&self.0, &format!("ash-cloud-device-v1\n{token}"))

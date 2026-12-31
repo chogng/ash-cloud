@@ -23,6 +23,7 @@ struct App {
     maintenance: Arc<admin::maintenance::Maintenance>,
     network: Arc<runtime::Network>,
     accounts: Accounts,
+    execution: http::execution::Hub,
     limits: Arc<WriteLimits>,
     uploads: Arc<tokio::sync::Semaphore>,
 }

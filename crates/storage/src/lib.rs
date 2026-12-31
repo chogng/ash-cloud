@@ -39,6 +39,8 @@ pub fn digest(data: impl AsRef<[u8]>) -> String {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("Device name already in use in this account")]
+    DeviceNameTaken,
     #[error("Storage quota or disk reserve reached")]
     Full,
     #[error("Cannot read available disk space: {0}")]

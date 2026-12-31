@@ -1,4 +1,5 @@
 //! Common v1 limits, link lifetimes and the LAN pairing contract. No storage, network or UI dependencies.
+pub mod execution;
 use std::{net::Ipv4Addr, time::Duration};
 
 pub const MIB: usize = 1024 * 1024;

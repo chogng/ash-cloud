@@ -130,7 +130,13 @@ fn upgrade_preserves_deployed_v1_and_backfills_usage() -> Result<()> {
     assert_eq!(old.version, 1);
     assert_eq!(
         old.pending,
-        ["002_integrity", "003_storage", "004_audit", "005_sync"]
+        [
+            "002_integrity",
+            "003_storage",
+            "004_audit",
+            "005_sync",
+            "006_device_accounts"
+        ]
     );
     assert_eq!(version(&db)?, 1);
     apply(&mut db)?;
@@ -259,7 +265,10 @@ fn v3_upgrade_keeps_existing_catalog_and_starts_with_empty_histories() -> Result
         "INSERT INTO files VALUES('old','name',?1,1,NULL,NULL)",
         [&hash],
     )?;
-    assert_eq!(crate::check(&path)?.pending, ["004_audit", "005_sync"]);
+    assert_eq!(
+        crate::check(&path)?.pending,
+        ["004_audit", "005_sync", "006_device_accounts"]
+    );
     apply(&mut db)?;
     assert_eq!(crate::check(&path)?.blobs, 1);
     assert!(

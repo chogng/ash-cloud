@@ -33,6 +33,12 @@ An app scanner should keep the payload in memory. Never forward it to a browser,
 
 The public proof allows offline checking of guesses. Retain the full 100-bit random code for v1. A short numeric PIN would require a different authentication protocol.
 
+## Execution devices
+
+The owner issues an execution invitation over loopback using the original installation key and `POST /v1/pair/device-code` with `{"account":"studio","name":"mac"}`. Identifiers start with a lowercase ASCII letter or digit and may also contain dots, underscores and hyphens. Maximum lengths are 32 for accounts and 31 for device names. Each name must be unique within its account. The response contains a grouped `code` and `ttl` in seconds. Both invitation types share the single pending code slot, lifetime and attempt budget.
+
+The native client performs the same anonymous challenge and fresh verified HTTPS handshake. It redeems the ungrouped code at `POST /v1/pair/device`. Only the server-saved account and name determine membership. Using an invitation on the wrong redemption route fails. The resulting credential authorizes the LAN execution routes exclusively. The CLI saves the origin, CA, ID and credential under the private data directory. The target separately authorizes one controller ID for a live session. See [Cloud device execution](architecture.md#cloud-device-execution).
+
 ## Compatibility test
 
 After building the release binary, run `node scripts/check-pairing.mjs` with the adjacent Ash checkout and its JavaScript dependencies installed. The test starts a disposable LAN instance, decodes the Unicode QR with Ash's decoder, imports the desktop pairing client, and exercises replacement, redemption and replay rejection. Set `ASH_SOURCE` or `ASH_TEST_PORT` for nondefault locations or ports.

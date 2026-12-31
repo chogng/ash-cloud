@@ -385,6 +385,73 @@ fn lan_https_uses_one_persistent_trust_root() {
         client.get(format!("https://{ip}:{}/v1/channels/read", host.port + 1)),
         404,
     );
+    let execution = format!("{base}/v1/execution/devices");
+    check(client.get(&execution).bearer_auth(&host.token), 401);
+    check(host.client.get(host.url("/v1/execution/devices")), 404);
+    check(
+        client.get(format!(
+            "https://{ip}:{}/v1/execution/devices",
+            host.port + 1
+        )),
+        404,
+    );
+    check(
+        client
+            .post(format!("{base}/v1/pair/device-code"))
+            .bearer_auth(&host.token)
+            .json(&json!({"account":"team","name":"mac"})),
+        404,
+    );
+    let enroll = |account: &str, name: &str| {
+        let issue = data(
+            host.admin("POST", "/v1/pair/device-code")
+                .json(&json!({"account":account,"name":name})),
+            200,
+        );
+        let code = issue["code"].as_str().unwrap().replace('-', "");
+        data(
+            client
+                .post(format!("{base}/v1/pair/device"))
+                .json(&json!({"code":code})),
+            200,
+        )
+    };
+    let grant = enroll("team", "mac");
+    let token = grant["token"].as_str().unwrap();
+    check(
+        client.get(format!("{base}/v1/files")).bearer_auth(token),
+        401,
+    );
+    check(
+        client
+            .get(&execution)
+            .bearer_auth(token)
+            .header("Origin", &base),
+        403,
+    );
+    let devices = data(client.get(&execution).bearer_auth(token), 200);
+    assert_eq!(devices["me"]["account"], "team");
+    assert_eq!(devices["me"]["name"], "mac");
+    // Bypass CLI discovery to check enforcement at WebSocket upgrade time.
+    let target = enroll("team", "windows");
+    let other = enroll("other", "windows");
+    let upgrade = |path: &str, peer: &Value| {
+        let id = peer["deviceId"].as_str().unwrap();
+        client
+            .get(format!(
+                "{base}/v1/execution/{path}/{id}?os=macos&version=2"
+            ))
+            .version(reqwest::Version::HTTP_11)
+            .bearer_auth(token)
+            .header("Connection", "Upgrade")
+            .header("Upgrade", "websocket")
+            .header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+            .header("Sec-WebSocket-Version", "13")
+    };
+    check(upgrade("run", &target), 403);
+    check(upgrade("run", &other), 404);
+    check(upgrade("serve", &other), 404);
+    check(upgrade("serve", &grant), 404);
     let site = data(host.deploy("LAN site"), 201);
     let address = site["url"].as_str().unwrap();
     assert!(address.starts_with(&format!("https://{ip}:")));

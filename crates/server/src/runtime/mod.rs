@@ -181,6 +181,7 @@ pub async fn start(dir: &Path, lan: Option<Ipv4Addr>, port: u16) -> Result<()> {
             dir.canonicalize()?,
         )),
         network: Arc::new(network),
+        execution: Default::default(),
         accounts: Accounts::new(db.clone(), keys),
         db,
         limits: Arc::new(WriteLimits::default()),

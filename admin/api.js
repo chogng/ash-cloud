@@ -47,6 +47,8 @@ async function request(path, method, body, headers) {
         throw new Error('无法保存，请检查输入、重复名称和成员权限。');
       throw new Error('协作服务请求失败 (' + response.status + ')');
     }
+    if (path === 'pair/device-code' && response.status === 409)
+      throw new Error('该账户已有同名设备，请换个名称或先撤销旧设备。');
     if (response.status === 429) throw new Error('已有任务在运行或请求过于频繁，请稍后再试。');
     if (response.status === 404) throw new Error('资源不存在或已被移除，请刷新后重试。');
     if (response.status === 409) throw new Error('版本已变化，请刷新后重试。');

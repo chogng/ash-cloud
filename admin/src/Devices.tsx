@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { MonitorSmartphone, Search, QrCode, History, File, Globe2, Link2, Settings2 } from 'lucide-react';
 import { api } from '../api.js';
 import {
+  Address,
   Confirm,
   Copy,
   Dialog,
@@ -130,6 +131,177 @@ export function Pair() {
     </Dialog>
   );
 }
+function Enroll() {
+  const { info } = useApp();
+  if (!info.origin.startsWith('https:')) {
+    return (
+      <Dialog title="添加执行设备">
+        <p>请先在服务端启用局域网模式。</p>
+      </Dialog>
+    );
+  }
+  return (
+    <Dialog
+      title="添加执行设备"
+      label="生成设备码"
+      submit={async (fields) => {
+        const account = String(fields.get('account'));
+        const name = String(fields.get('name'));
+        const invite = await json<{ code: string; ttl: number }>('pair/device-code', { account, name });
+        return <EnrollCode account={account} name={name} {...invite} />;
+      }}
+    >
+      <p>两台电脑填写相同的 Cloud 账户名，各自使用不同的设备名。配对后，仍需在目标电脑上授权才能运行命令。</p>
+      <label>
+        Cloud 账户名
+        <input
+          name="account"
+          required
+          maxLength={32}
+          pattern="[a-z0-9][a-z0-9._\-]*"
+          placeholder="例如 studio"
+          autoComplete="off"
+        />
+      </label>
+      <label>
+        设备名
+        <input
+          name="name"
+          required
+          maxLength={31}
+          pattern="[a-z0-9][a-z0-9._\-]*"
+          placeholder="例如 mac 或 win"
+          autoComplete="off"
+        />
+      </label>
+      <small>以小写字母或数字开头，可用点、连字符和下划线。生成新码会替换待用的配对码。</small>
+    </Dialog>
+  );
+}
+
+function EnrollCode({
+  account,
+  name,
+  code,
+  ttl,
+}: {
+  account: string;
+  name: string;
+  code: string;
+  ttl: number;
+}) {
+  const { info, refresh } = useApp();
+  const [active, setActive] = useState(true);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let disposed = false;
+    const deadline = Date.now() + ttl * 1000;
+    const timer = setInterval(async () => {
+      try {
+        if (Date.now() < deadline && (await api<{ pending: boolean }>('admin/invite')).pending) return;
+        if (disposed) return;
+        clearInterval(timer);
+        setActive(false);
+        void refresh();
+      } catch (err) {
+        if (!disposed) setError(message(err));
+      }
+    }, 2000);
+    return () => {
+      disposed = true;
+      clearInterval(timer);
+    };
+  }, [refresh, ttl]);
+  return (
+    <Dialog title="连接执行设备">
+      {active ? (
+        <>
+          <p>
+            在 {account} 的 {name} 上打开 Ash「设置 → Ash Cloud → 远程执行 → 添加设备」，填写服务地址和设备码。设备码仅可使用一次，5 分钟内有效。
+          </p>
+          <Address name="服务地址" value={info.origin} />
+          <Address name="设备码" value={code} />
+          <details>
+            <summary>改用命令行连接</summary>
+            <Address name="连接命令" value={'ash-cloud device connect ' + info.origin} />
+          </details>
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                await api('admin/invite', 'DELETE');
+                setActive(false);
+              } catch (err) {
+                setError(message(err));
+              }
+            }}
+          >
+            停用待用配对码
+          </button>
+        </>
+      ) : (
+        <p>设备码已使用或已失效，请在设备列表中查看连接结果。</p>
+      )}
+      {error && <p role="alert">{error}</p>}
+    </Dialog>
+  );
+}
+
+function ExecutionGuide({ target, devices }: { target: Device; devices: Device[] }) {
+  const controllers = devices.filter((d) => d.account === target.account && d.id !== target.id);
+  const [id, choose] = useState(target.execution?.controller || controllers[0]?.id);
+  const selected = controllers.find((d) => d.id === id);
+  const platform = target.execution ? ' --os ' + target.execution.os : '';
+  return (
+    <Dialog title="远程执行">
+      {!selected ? (
+        <p>请再添加一台属于 {target.account} 的执行设备，作为发起端。</p>
+      ) : (
+        <>
+          <label>
+            发起设备
+            <select value={id} onChange={(event) => choose(event.target.value)}>
+              {controllers.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.deviceName} · {d.id.slice(0, 8)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <p>
+            在 {target.deviceName} 打开 Ash「设置 → Ash Cloud → 远程执行」，点击「允许设备」，选择 {selected.deviceName} 并核对设备 ID。
+          </p>
+          <Address name="发起设备 ID" value={selected.id} />
+          <p>授权后，{selected.deviceName} 可用当前系统用户的权限执行任意命令，直到撤销授权。请只允许可信的设备。</p>
+          <p>在 {selected.deviceName} 的「执行环境」中选择 {target.deviceName}，即可运行命令、测试 Git 项目或查看最近任务。</p>
+          <details>
+            <summary>使用命令行临时授权和测试</summary>
+            <p>
+              在 {target.deviceName} 上核对设备 ID 后运行授权命令。{selected.deviceName}{' '}
+              将能以当前系统用户身份执行任意命令。此处按 Ctrl+C 会停止授权、终止任务并清除日志。
+            </p>
+            <Address name="授权命令" value={'ash-cloud device serve --allow ' + selected.id} />
+            <p>在 {selected.deviceName} 的项目目录中运行以下命令。测试会使用临时副本，默认跳过未跟踪的文件。</p>
+            <Address
+              name="检查环境"
+              value={'ash-cloud device exec ' + target.deviceName + platform + ' -- git --version'}
+            />
+            <Address
+              name="运行测试"
+              value={'ash-cloud device test ' + target.deviceName + platform + ' -- cargo test --locked'}
+            />
+            <Address name="查看任务" value={'ash-cloud device jobs ' + target.deviceName} />
+            <p>
+              发起端断开后，已启动的任务会继续运行。重连后用{' '}
+              <code>ash-cloud device resume {target.deviceName} 任务ID</code> 取回日志和退出码。
+            </p>
+          </details>
+        </>
+      )}
+    </Dialog>
+  );
+}
+
 function useDevices() {
   const { updated } = useApp();
   const [devices, set] = useState<Device[]>([]),
@@ -169,16 +341,24 @@ export function Devices() {
   const [query, search] = useState(''),
     [page, setPage] = useState(0);
   const rows = devices.filter((d) =>
-    (name(d) + ' ' + d.id).toLowerCase().includes(query.trim().toLowerCase()),
+    (name(d) + ' ' + d.id + ' ' + (d.account || '') + ' ' + (d.deviceName || ''))
+      .toLowerCase()
+      .includes(query.trim().toLowerCase()),
   );
   const current = Math.max(0, Math.min(page, Math.ceil(rows.length / 25) - 1));
   return (
     <>
-      <Heading title="设备管理" hint="已配对设备可管理分享、文件和站点。">
-        <button className="primary" onClick={() => open(<Pair />)}>
-          <QrCode />
-          配对设备
-        </button>
+      <Heading title="设备管理" hint="内容管理和远程执行使用独立的配对权限。">
+        <div className="controls">
+          <button onClick={() => open(<Enroll />)}>
+            <MonitorSmartphone />
+            添加执行设备
+          </button>
+          <button className="primary" onClick={() => open(<Pair />)}>
+            <QrCode />
+            配对设备
+          </button>
+        </div>
       </Heading>
       <section className="panel">
         <div className="toolbar">
@@ -214,12 +394,29 @@ export function Devices() {
                 <IconBox icon={MonitorSmartphone} tone="purple" />
                 <div className="meta">
                   <strong>{name(d)}</strong>
+                  {d.account && (
+                    <small>
+                      执行设备 · {d.account} / {d.deviceName} ·{' '}
+                      {d.execution
+                        ? d.execution.os +
+                          ' · 已授权 ' +
+                          (devices.find((c) => c.id === d.execution?.controller)?.deviceName ||
+                            d.execution.controller.slice(0, 8)) +
+                          (d.execution.busy ? ' · 执行中' : ' · 就绪')
+                        : '未开启执行'}
+                    </small>
+                  )}
                   <small>
                     {fmt(d.createdAt)} 配对 · {d.lastSeenAt ? fmt(d.lastSeenAt) + ' 使用' : '尚未使用'}
                   </small>
                   <code>{d.id}</code>
                 </div>
                 <div className="controls">
+                  {d.account && (
+                    <button onClick={() => open(<ExecutionGuide target={d} devices={devices} />)}>
+                      远程执行
+                    </button>
+                  )}
                   <button onClick={() => go('audit', d.id)}>操作记录</button>
                   <button
                     onClick={() =>
@@ -243,7 +440,9 @@ export function Devices() {
                     onClick={() =>
                       open(
                         <Confirm title="撤销设备授权" label="撤销授权" run={() => api(path, 'DELETE')}>
-                          “{name(d)}”将失去内容管理权限，已发布的链接和站点继续可用。
+                          {d.account
+                            ? '将移除设备 ' + d.account + '/' + d.deviceName + ' 并中断相关的远程执行连接。'
+                            : '“' + name(d) + '”将失去内容管理权限，已发布的链接和站点继续可用。'}
                         </Confirm>,
                       )
                     }

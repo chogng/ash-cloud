@@ -28,6 +28,10 @@ const STEPS: &[Step] = &[
         name: "005_sync",
         sql: include_str!("../../../migrations/005_sync.sql"),
     },
+    Step {
+        name: "006_device_accounts",
+        sql: include_str!("../../../migrations/006_device_accounts.sql"),
+    },
 ];
 
 pub const SCHEMA_VERSION: usize = STEPS.len();

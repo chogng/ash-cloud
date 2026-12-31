@@ -32,6 +32,12 @@ impl IntoResponse for ApiError {
 }
 impl From<ash_cloud_storage::Error> for ApiError {
     fn from(error: ash_cloud_storage::Error) -> Self {
+        if matches!(error, ash_cloud_storage::Error::DeviceNameTaken) {
+            return Self(
+                StatusCode::CONFLICT,
+                "Device name already in use in this account",
+            );
+        }
         if matches!(error, ash_cloud_storage::Error::ActiveRelease) {
             return Self(StatusCode::CONFLICT, "Cannot delete the active release");
         }

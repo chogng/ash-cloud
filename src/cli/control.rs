@@ -179,3 +179,51 @@ pub async fn down(dir: &Path) -> Result<()> {
         dir.join("service.log").display()
     )
 }
+
+pub async fn pair_device(
+    dir: &Path,
+    enrollment: ash_cloud_protocol::execution::Enrollment,
+) -> Result<()> {
+    ensure!(
+        enrollment.valid(),
+        "Use lowercase letters, digits, dot, dash or underscore. Start with a letter or digit. Maximum 32 characters for accounts and 31 for devices."
+    );
+    let instance = running(dir).await?;
+    let ip = instance
+        .lan
+        .context("Start Cloud in LAN mode to connect devices")?;
+    let token = fs::read_to_string(dir.join("admin.token"))?;
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()?
+        .post(format!(
+            "http://127.0.0.1:{}/v1/pair/device-code",
+            instance.port
+        ))
+        .bearer_auth(token.trim())
+        .json(&enrollment)
+        .send()
+        .await?;
+    ensure!(
+        response.status() != reqwest::StatusCode::CONFLICT,
+        "That device name is in use. Choose another or revoke the old device."
+    );
+    let result = response
+        .error_for_status()?
+        .json::<serde_json::Value>()
+        .await?;
+    let code = result["code"].as_str().context("Invalid invitation")?;
+    println!(
+        "Cloud account: {}  Device: {}",
+        enrollment.account, enrollment.name
+    );
+    println!(
+        "On that device run: ash-cloud device connect https://{ip}:{}",
+        instance.port
+    );
+    println!("Device code: {code}  (one use, 5 minutes)");
+    println!("No access to commands until the target explicitly allows this device.");
+    Ok(())
+}

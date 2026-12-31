@@ -10,17 +10,19 @@ const root = resolve(import.meta.dirname, '..');
 const ash = resolve(process.env.ASH_SOURCE ?? resolve(root, '../ash'));
 const fromAsh = createRequire(resolve(ash, 'package.json'));
 const decode = fromAsh('jsqr');
+const platform = existsSync(resolve(ash, 'src/ash/platform/cloud/common/cloud.ts')) ? 'cloud' : 'ashCloud';
 
 async function loadSource(file) {
     const output = fromAsh('esbuild').buildSync({
-        entryPoints: [resolve(ash, 'src/ash/platform/ashCloud', file)],
+        entryPoints: [resolve(ash, 'src/ash/platform', platform, file)],
         bundle: true, platform: 'node', format: 'esm', write: false,
     }).outputFiles[0];
     return import('data:text/javascript;base64,' + Buffer.from(output.contents).toString('base64'));
 }
 
-const { parsePairingInvite } = await loadSource('common/ashCloud.ts');
-const { pairAshCloud } = await loadSource('node/pairing.ts');
+const { parsePairingInvite } = await loadSource(`common/${platform}.ts`);
+const pairing = await loadSource('node/pairing.ts');
+const pairAshCloud = pairing.pairCloud ?? pairing.pairAshCloud;
 
 // Rasterize the actual Unicode CLI output, including the four-module quiet zone.
 function scan(text) {
@@ -83,7 +85,11 @@ try {
     assert.ok(web && web.origin === current.origin);
     assert.ok((await pairAshCloud(web.origin, web.code)).token);
     assert.equal((await (await request(admin, 'GET')).json()).pending, false);
-    console.log('Ash decoded and redeemed CLI and web QR codes. Replaced and reused codes were rejected.');
+    const device = cli('pair', '--account', 'studio', '--name', 'win');
+    const code = /Device code: ([A-Z0-9-]+)/u.exec(device)[1].replaceAll('-', '');
+    await assert.rejects(pairAshCloud(current.origin, code));
+    assert.equal((await (await request(admin, 'GET')).json()).pending, true);
+    console.log('Ash redeemed CLI and web QR codes. Replaced, reused and execution codes were rejected.');
 } finally {
     if (existsSync(resolve(data, 'running.json'))) cli('down');
     rmSync(data, { recursive: true, force: true });

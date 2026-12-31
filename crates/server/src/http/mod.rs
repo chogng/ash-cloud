@@ -1,5 +1,6 @@
 mod credentials;
 mod error;
+pub(crate) mod execution;
 pub(crate) mod files;
 pub(crate) mod mobile;
 mod pairing;
@@ -35,6 +36,9 @@ pub(crate) async fn common_headers(req: Request, next: Next) -> Response {
 
 pub(crate) fn router(app: App, private: bool, loopback: bool) -> Router {
     let mut router = share::routes(private);
+    if !private && !loopback {
+        router = router.merge(execution::routes());
+    }
     if !private {
         router = router
             .merge(admin::routes(&app, loopback))

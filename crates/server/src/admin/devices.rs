@@ -35,9 +35,15 @@ async fn list(
         devices
             .into_iter()
             .map(|d| {
-                json!({
+                let mut record = json!({
                     "id":d.id,"label":d.label,"createdAt":d.created,"lastSeenAt":d.last_seen,
-                })
+                });
+                if let Some(account) = d.account {
+                    record["execution"] = json!(app.execution.status(&d.id));
+                    record["account"] = json!(account);
+                    record["deviceName"] = json!(d.device_name);
+                }
+                record
             })
             .collect(),
     ))
@@ -59,6 +65,6 @@ async fn rename(
 }
 
 async fn revoke(State(app): State<App>, Path(id): Path<String>) -> Result<StatusCode> {
-    app.accounts.revoke(id).await?;
+    app.revoke_device(id, crate::storage::Actor::Master).await?;
     Ok(StatusCode::NO_CONTENT)
 }

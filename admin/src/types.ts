@@ -36,7 +36,15 @@ export type Site = {
   versions: Release[];
   url: string;
 };
-export type Device = { id: string; label: string; createdAt: number; lastSeenAt: number | null };
+export type Device = {
+  id: string;
+  label: string;
+  createdAt: number;
+  lastSeenAt: number | null;
+  account?: string;
+  deviceName?: string;
+  execution?: { controller: string; os: string; busy: boolean } | null;
+};
 export type Snapshot = { cursor: string; data: { shares: Share[]; files: StoredFile[]; sites: Site[] } };
 export type Policy = { limitMiB: number; reserveMiB: number; keepVersions: number; maxAgeDays: number };
 export type Status = {

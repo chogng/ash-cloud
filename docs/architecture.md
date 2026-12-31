@@ -11,7 +11,7 @@ The root `ash-cloud` package is the only executable. The sixteen libraries are C
 | `crates/protocol` | None | Shared limits, lifetime calculations, pairing grammar and proof inputs |
 | `crates/storage` | None | SQLite, typed transactions, migrations, cleanup and integrity checks |
 | `crates/auth` | protocol | Bearer validation, master credentials, pairing proof and single-use codes |
-| `crates/accounts` | auth, storage | Single-owner device enrollment, authorization, names, last access and revocation |
+| `crates/accounts` | auth, protocol, storage | Owner-issued content and execution credentials, account membership, names, last access and revocation |
 | `crates/share` | protocol, storage | Snapshot validation, ownership, retry windows, versions, expiry, quota and page rendering |
 | `crates/files` | protocol, storage | Private uploads, file names, link rotation, expiry and downloads |
 | `crates/sites` | protocol, storage | Static manifests, revisions, rollback, port reservation and asset lookup |
@@ -42,6 +42,7 @@ All three platforms use one data directory and one `ash-cloud up` command. The d
 | --- | --- | --- |
 | Loopback HTTP on the main port | Console, content management, `/v1/admin/*` and pairing code issuance | Original admin token for installation management. A paired token can only manage content. |
 | LAN HTTPS on the main port | Public Share, download links, console, content management and pair redemption | Pair with a one-time code. Manage content with a paired token or the original key. |
+| LAN HTTPS and WSS on the main port | Execution device directory and relay | Native clients with an execution device token. A job requires a live grant from the target to a controller in the same account. |
 | Main port on loopback or LAN | Collaboration rooms, channels and calls | Separate deployment, member and resource credentials. Browser origins require an explicit allowlist. |
 | Optional dedicated loopback port | Collaboration API behind a local HTTPS reverse proxy such as Tailscale Serve | Loopback peer, configured HTTPS authority and forwarded protocol. Same collaboration credentials and browser origin checks as the main port. |
 | Main port plus one | Private chat snapshots | Separate owner and reader credentials, with no public pages or installation routes. |
@@ -49,7 +50,41 @@ All three platforms use one data directory and one `ash-cloud up` command. The d
 
 The installation routes have no cross-origin browser grants. The server mounts them on the loopback listener only. A device ID is a random public handle independent of the token verifier. Revocation removes one verifier. Subsequent content authorization requests must succeed with a different credential. A capability already distributed for a particular link has its own lifetime.
 
-LAN discovery carries a nonce and service port. The Ash desktop client keeps discovery, trust and credential handling in `src/ash/platform/ashCloud` and its settings and scanner in `src/ash/sessions/contrib/share`. A future mobile client can use the same [pairing contract](pairing-v1.md), native camera, scoped trust and secure storage.
+LAN discovery carries a nonce and service port. The Ash desktop client keeps discovery, trust and credential handling in `src/ash/platform/cloud` and its settings and scanner in `src/ash/sessions/contrib/cloud`. A future mobile client can use the same [pairing contract](pairing-v1.md), native camera, scoped trust and secure storage.
+
+## Cloud device execution
+
+The loopback administrator enrolls devices under installation-local accounts with `pair --account ACCOUNT --name NAME` or the console. The [execution pairing profile](pairing-v1.md#execution-devices) binds these fields to the invitation on the server. Schema v6 stores the immutable account and device name against a randomly generated device ID. Editing a display label leaves this mapping intact. Execution credentials have a separate verifier domain. Content devices, installation keys and collaboration identities cannot initiate execution.
+
+The CLI makes outbound HTTPS and WSS requests to the paired LAN address with the verified installation CA. The target resolves `device serve --allow` once and pins the selected controller ID for the process lifetime. A registration binds the controller ID, target ID and target OS to one WSS connection. The relay derives the caller ID from its bearer, checks both persisted memberships and requires the exact grant before routing a request. Registration and revocation are serialized with database transactions. Execution routes reject browser Origin headers.
+
+The v2 wire types in `crates/protocol/src/execution.rs` define Start, List, Read and Cancel. Cloud serializes short exchanges per target, allowing an observer and a separate cancellation request to share one registration. Start carries an expected OS, argument vector and optionally a Git tree ID, declared size and binary pack up to 512 MiB. The relay supplies the controller ID and checks the OS. The runner checks both again. WebSocket messages are limited to 64 KiB. The host terminates TLS on both sides and must be trusted with the transferred data. It keeps no durable job queue or payload log.
+
+The target's `src/cli/device/jobs.rs` uses `ash-exec-server` and `ProcessExecutor::start_retained_session`. The local grant owns the session, process tree and optional temporary checkout across socket changes. The controller ID is the Ash session owner. One job runs at a time with closed stdin and the target user's environment and full OS permissions. Ordinary commands run in the selected directory. Tests share Git snapshot creation with SSH. A runner that supports incremental updates advertises up to two idle project and tree ID pairs in its v2 status report. The relay holds these only in the authorized slot. Absence of the field selects the original disposable full transfer.
+
+The controller derives a project key from both device IDs, the canonical repository path and the untracked-file policy. It saves the last acknowledged list of tree and blob IDs locally. Only IDs derived from the current temporary index can enter a pack. Matching bases allow object-set subtraction even for previous uncommitted edits. The same tree sends zero pack bytes. A missing index for a changed tree or a missing target baseline sends a complete pack.
+
+The runner moves the private directory from the idle list to checkout and then to the executor. It checks the advertised base, imports the pack, restores tracked files and cleans untracked output except for selected cache directories. Recognized dependency changes trigger a complete clean. Normal exits, including failed assertions, return the directory to the idle list. Checkout failures, cancellation, timeout and ending the grant discard the directory. Acknowledgement follows startup. Only reads are retried automatically.
+
+The native pipe adapter in `src/cli/device/output.rs` captures bytes before Ash's text conversion. A cursor counts payload bytes across stdout and stderr, excluding channel tags. Each read delivers up to 512 KiB in at most 128 frames, followed by the retained start offset, next cursor and any final outcome. The controller publishes a page only after verifying its cursor. After a connection loss it can repeat the read without duplicating output. The target keeps at most eight jobs, expiring completed jobs after one hour. Each log drops old chunks above 8 MiB or 8192 chunks. Readers receive a warning if their cursor predates the retained range.
+
+A heartbeat detects stale connections. An accepted job continues while the controller or relay is offline, subject to the target timeout. The runner checks the original identities again on reconnect. A committed revocation closes matching relay sessions. The target stops work and clears its in-memory history on receipt of revocation, on failed membership validation or on local shutdown. An offline runner learns of a revocation only when it reconnects. Reusing a device name does not restore an earlier grant.
+
+### Desktop lifetime and authority
+
+Ash Desktop packages the native client as `bin/ash-cloud-device` with the platform suffix. Electron Main launches it with the fixed arguments `device desktop` over private pipes. It never starts a Cloud listener on the desktop. The service uses one request per process, with a long-lived process for an active inbound grant. Parent pipe EOF stops the runner, including when the desktop crashes. The execution credential, full controller ID and selected target ID and OS live in a machine-encrypted application storage record. A fresh installation has no inbound grant.
+
+Only the authenticated sessions window can request actions. The renderer receives projections of devices and jobs. It cannot supply credentials, executable paths for the helper, or a local repository path to upload. Native dialogs collect the host's grant and the sender's project selection. The runner restores an existing grant by ID after restart. The server still validates both memberships. An authenticated 401 retires a revoked identity. Transient network errors preserve the grant. A manual grant withdrawal also works while offline.
+
+The CLI and desktop share the same snapshot builder, Ash process executor, job history and WSS protocol. Interactive desktop transcripts combine both streams and decode UTF-8 after a byte cursor has been verified. The CLI also supports binary output with separate streams. Job data stays in the runner process. The encrypted preferences do not include transcripts or commands.
+
+## SSH and remote tests
+
+`src/cli/remote` runs outside the web service. `ash-cloud ssh HOST` invokes the system client for a login. `remote check` and `remote test` invoke one fixed command, `ash-cloud remote receive-v1`, over a non-PTY OpenSSH connection with strict host verification, batch authentication and forwarding disabled. The SSH account is the authority. The receiver reads its inherited stdin once and exits. It never binds a listener. The desktop client, paired device registry and admin token are outside this path.
+
+The sender copies the Git index, directs new Git objects into temporary storage and uses the original object store as an alternate. Git stages the working contents in that temporary index and packs only objects reachable from the resulting tree. A separate Git repository in the target's temporary directory receives the pack, checks it with `index-pack --strict`, creates a synthetic commit and verifies a clean checkout. The target account runs the requested program directly. This is full-account execution. Use trusted peers and projects.
+
+The receiver announces `ash-cloud-test/1` with OS, architecture, CLI and Git versions. The client checks compatibility and any OS constraint before writing a request. A JSON null ends a probe. A test carries the tree ID, pack length and argument vector, followed by the pack bytes. Each JSON or stdout frame has a four-byte big-endian length and at most 64 KiB of payload. Stderr passes through SSH. A zero-length stdout frame followed by a signed big-endian 32-bit process code marks completion after cleanup. Both this record and a successful SSH exit are required. A truncated session is never replayed automatically.
 
 ## Collaboration
 
@@ -103,7 +138,7 @@ The console stages pages in memory and replaces its catalog and cursor together 
 
 ## Schema changes
 
-Schema v1 starts with `migrations/001_initial.sql`. It creates the migration ledger, device registry, file and site storage, release history, share metadata, deduplicated bodies, indexes and cleanup triggers. Only an empty database can start without a ledger. Step 002 rebuilds metadata with stronger constraints and adds share revisions. Step 003 backfills release statistics, storage counters, policies and targeted cleanup. Step 004 adds operation history and step 005 starts a new change journal. Existing rows enter the first catalog pull without fabricated history. The checker reconstructs the expected schema from the applied steps in memory, so it can validate earlier versions without upgrading them.
+Schema v1 starts with `migrations/001_initial.sql`. It creates the migration ledger, device registry, file and site storage, release history, share metadata, deduplicated bodies, indexes and cleanup triggers. Only an empty database can start without a ledger. Step 002 rebuilds metadata with stronger constraints and adds share revisions. Step 003 backfills release statistics, storage counters, policies and targeted cleanup. Step 004 adds operation history and step 005 starts a new change journal. Existing rows enter the first catalog pull without fabricated history. Step 006 adds an initially empty execution membership table. Existing credentials keep their original scope. The checker reconstructs the expected schema from the applied steps in memory, so it can validate earlier versions without upgrading them.
 
 1. Append `NNN_name.sql` to `migrations/`. Register the step in `crates/storage/src/migrations.rs`. Keep published SQL immutable.
 2. Before upgrading, stop the service and back up the entire private directory. Run the new binary's `admin check` against that directory. It reads one SQLite snapshot, checks history, SQLite integrity, foreign keys and content digests, and lists pending steps. It does not execute pending SQL.
@@ -113,4 +148,4 @@ Schema v1 starts with `migrations/001_initial.sql`. It creates the migration led
 
 ## Extension points
 
-Add domain behavior in its owning crate and HTTP adapters in `crates/server/src/http/`. Choose an explicit listener and permission policy. Add typed persistence methods under `crates/storage/src/` and exercise allowed and denied requests in process tests. If the service gains scoped device roles, enforce them at authorization and service boundaries. Remote command execution would require its own permission and approval flow. Current pairing grants content management only.
+Add domain behavior in its owning crate and HTTP adapters in `crates/server/src/http/`. Choose an explicit listener and permission policy. Add typed persistence methods under `crates/storage/src/` and exercise allowed and denied requests in process tests. Keep content and execution credentials separate at authorization and service boundaries. Execution also requires a target-side grant to the exact controller ID.
