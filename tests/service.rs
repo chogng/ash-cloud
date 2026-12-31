@@ -19,9 +19,14 @@ use uuid::Uuid;
 // installation can allocate that same port to a different site.
 static LOOPBACK_SITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+// Do not let one test spawn a server while another has a temporary
+// probe socket open. A child inheriting it prevents the real bind.
+static PROBE_OR_SPAWN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 // Reserve distinct candidates in this test process. Stay outside the site's
 // 18080..28080 range and the usual ephemeral range used by HTTP clients.
 fn next_port_pair() -> u16 {
+    let _probe = PROBE_OR_SPAWN.lock().unwrap();
     static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
     let base = 64 * (std::process::id() % 125) as u16;
     for _ in 0..4000 {
@@ -79,6 +84,7 @@ impl Host {
         host
     }
     fn launch(dir: &std::path::Path, port: u16, lan: &Option<String>) -> Child {
+        let _spawn = PROBE_OR_SPAWN.lock().unwrap();
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_ash-cloud"));
         for (key, _) in std::env::vars_os() {
             if key.to_string_lossy().starts_with("ASH_LIVEKIT_") {
@@ -104,11 +110,15 @@ impl Host {
     fn ready(&mut self) {
         for _ in 0..200 {
             assert!(self.child.try_wait().unwrap().is_none());
-            if self
-                .client
-                .get(self.url("/health"))
-                .send()
-                .is_ok_and(|r| r.status() == 204)
+            // HTTP health can answer before the server has restored site
+            // listeners. The old process may also have left its state file.
+            if ash_cloud_server::instance::Instance::read(self.dir.path())
+                .is_ok_and(|instance| instance.pid == self.child.id())
+                && self
+                    .client
+                    .get(self.url("/health"))
+                    .send()
+                    .is_ok_and(|r| r.status() == 204)
             {
                 return;
             }
