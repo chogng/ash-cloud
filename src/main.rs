@@ -63,6 +63,9 @@ enum Command {
         /// Bind HTTPS on this LAN IPv4 address in addition to loopback HTTP.
         #[arg(long, env = "ASH_CLOUD_LAN")]
         lan: Option<Ipv4Addr>,
+        /// Detect a private LAN on each service start.
+        #[arg(long, conflicts_with = "lan")]
+        auto_lan: bool,
     },
     /// Start in the background. Auto-detect a private LAN and show a pairing code.
     Up {
@@ -97,6 +100,14 @@ enum Command {
     Status,
     /// Gracefully stop the service for this data directory.
     Down,
+    /// Check for or install a stable Ash Cloud release.
+    Update(cli::update::Options),
+    /// Manage the Linux systemd user service.
+    #[cfg(target_os = "linux")]
+    Service {
+        #[command(subcommand)]
+        action: cli::service::Action,
+    },
     /// Preview uninstall. Add --yes to stop this instance and remove the executable.
     Uninstall(cli::uninstall::Options),
     /// Print the administrator credential for the local installation.
@@ -205,6 +216,9 @@ async fn local_command(command: Command, data_dir: Option<PathBuf>, port: u16) -
         Command::Admin { action } => action.execute(&dir).await?,
         Command::Status => return control::status(&dir).await,
         Command::Down => return control::down(&dir).await,
+        Command::Update(options) => return options.run(&dir).await,
+        #[cfg(target_os = "linux")]
+        Command::Service { action } => return action.run(&dir, port).await,
         Command::Uninstall(options) => return options.run(&dir).await,
         Command::CollaborationToken => {
             println!(
@@ -220,7 +234,12 @@ async fn local_command(command: Command, data_dir: Option<PathBuf>, port: u16) -
             );
             return Ok(());
         }
-        Command::Start { lan } => {
+        Command::Start { lan, auto_lan } => {
+            let lan = if auto_lan {
+                Some(cli::lan::detect_lan()?)
+            } else {
+                lan
+            };
             return ash_cloud_server::start(&dir, lan, port).await;
         }
         Command::Publish {

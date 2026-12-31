@@ -155,6 +155,14 @@ impl Options {
             println!("Preview only. Add --yes to apply.");
             return Ok(());
         }
+        if !self.keep_binary {
+            super::update::portable(&exe)?;
+        }
+        #[cfg(target_os = "linux")]
+        ensure!(
+            !super::service::managed(&dir)?,
+            "Run ash-cloud service uninstall with the same --data-dir first"
+        );
         if installed {
             if instance::locked(&dir)? {
                 control::down(&dir).await?;

@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -15,13 +16,17 @@ TARGET = ROOT / "target"
 PLATFORMS = json.loads((ROOT / "deploy" / "targets.json").read_text(encoding="utf-8"))
 
 
-def pack(platform, stage, out, windows_toolchain):
+def pack(platform, stage, out, windows_toolchain, ci):
     windows = platform.startswith("windows")
     program = "ash-cloud.exe" if windows else "ash-cloud"
     triples = PLATFORMS[platform]
     if windows and windows_toolchain == "msvc":
         triples = ("x86_64-pc-windows-msvc",)
-    binaries = [TARGET / triple / "release" / program for triple in triples]
+    if ci:
+        names = ("macos-arm", "macos-intel") if platform == "macos-universal" else (platform,)
+        binaries = [TARGET / "binaries" / f"binary-{name}" / program for name in names]
+    else:
+        binaries = [TARGET / triple / "release" / program for triple in triples]
     binary = stage / program
     if platform == "macos-universal":
         subprocess.run(["lipo", "-create", *binaries, "-output", binary], check=True)
@@ -34,7 +39,7 @@ def pack(platform, stage, out, windows_toolchain):
         shutil.copyfile(binaries[0], binary)
     binary.chmod(0o755)
     entries = [binary, ROOT / "README.md", ROOT / "QUICKSTART.zh-CN.md"]
-    entries += [ROOT / "docs" / name for name in ("architecture.md", "pairing-v1.md", "collaboration.md")]
+    entries += sorted((ROOT / "docs").glob("*.md"))
 
     def archive_name(path):
         return "docs/" + path.name if path.parent == ROOT / "docs" else path.name
@@ -55,20 +60,36 @@ def pack(platform, stage, out, windows_toolchain):
     return archive
 
 
+def finalize(out, archives):
+    version = re.search(r'^version = "(\d+\.\d+\.\d+)"$', (ROOT / "Cargo.toml").read_text(), re.M)[1]
+    (out / "version.txt").write_bytes((version + "\n").encode("ascii"))
+    files = list(archives) + [out / "version.txt"]
+    for script in ("install.sh", "install.ps1"):
+        files.append(Path(shutil.copy2(ROOT / "deploy" / script, out)))
+    checksums = [f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n" for path in files]
+    (out / "SHA256SUMS").write_bytes("".join(checksums).encode("ascii"))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--platform", choices=PLATFORMS, action="append")
+    parser.add_argument("--assemble", action="store_true", help="Combine archives built by native runners")
+    parser.add_argument("--stage-ci", action="store_true", help="Read downloaded workflow binaries")
     parser.add_argument("--windows-toolchain", choices=["gnu", "msvc"], default="gnu")
     parser.add_argument("--output", type=Path, default=TARGET / "dist")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    checksums = []
+    if args.assemble:
+        archives = [args.output / ("ash-cloud-" + p + (".zip" if p.startswith("windows") else ".tar.gz")) for p in PLATFORMS]
+        finalize(args.output, archives)
+        return
+    archives = []
     for platform in args.platform or PLATFORMS:
         with tempfile.TemporaryDirectory() as temp:
-            path = pack(platform, Path(temp), args.output, args.windows_toolchain)
-        checksums.append(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n")
+            path = pack(platform, Path(temp), args.output, args.windows_toolchain, args.stage_ci)
+        archives.append(path)
         print(path)
-    (args.output / "SHA256SUMS").write_bytes("".join(checksums).encode("ascii"))
+    finalize(args.output, archives)
 
 
 if __name__ == "__main__":

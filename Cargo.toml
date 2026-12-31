@@ -86,8 +86,19 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "fs", "process"] }
 uuid.workspace = true
 
-[target.'cfg(windows)'.dependencies]
 self-replace = "1.5.1"
+semver = "1"
+flate2 = "1"
+
+[target.'cfg(unix)'.dependencies]
+tar = { version = "0.4", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The shared Ash file system disables default features. Select its Linux backend.
+trash = { version = "5.4.2", default-features = false, features = ["freedesktop"] }
+
+[target.'cfg(windows)'.dependencies]
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 [dev-dependencies]
 ash-cloud-accounts.workspace = true

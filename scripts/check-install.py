@@ -1,0 +1,91 @@
+"""Run both bootstrap paths against the actual archives without publishing them."""
+import argparse
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+from smoke import free_port_pair
+
+
+def check(dist, root, systemd):
+    windows = os.name == "nt"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("ASH_")}
+    source = root / "assets"
+    source.mkdir()
+    for item in dist.iterdir():
+        if item.is_file():
+            shutil.copy2(item, source)
+    version = (source / "version.txt").read_text().strip()
+    directory = root / "test bin"
+    binary = directory / ("ash-cloud.exe" if windows else "ash-cloud")
+    env.update(ASH_CLOUD_BIN_DIR=str(directory), ASH_TEST_ASSETS=str(source),
+               ASH_CLOUD_DATA=str(root / "private data"))
+    if windows:
+        bootstrap = r"""
+$ErrorActionPreference = 'Stop'
+function Invoke-WebRequest {
+    param([switch]$UseBasicParsing, [string]$Uri, [string]$OutFile)
+    $name = $Uri.Split('/')[-1]
+    Copy-Item -LiteralPath (Join-Path $env:ASH_TEST_ASSETS $name) -Destination $OutFile
+}
+& (Join-Path $env:ASH_TEST_ASSETS 'install.ps1')
+"""
+        command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", bootstrap]
+    else:
+        fetch = root / "curl"
+        fetch.write_text("""#!/bin/sh
+set -eu
+while [ "$1" != -o ]; do shift; done
+cp "$ASH_TEST_ASSETS/${3##*/}" "$2"
+""")
+        fetch.chmod(0o755)
+        env["PATH"] = str(root) + os.pathsep + env["PATH"]
+        command = ["sh", str(source / "install.sh")]
+
+    def run(*args, fail=False):
+        process = subprocess.run(args, env=env, capture_output=True, text=True, timeout=100)
+        if (process.returncode == 0) == fail:
+            raise RuntimeError((args, process.stdout, process.stderr))
+        return process.stdout
+
+    (source / "SHA256SUMS").write_text("0" * 64 + "  missing\n")
+    run(*command, fail=True)
+    assert not binary.exists()
+    shutil.copyfile(dist / "SHA256SUMS", source / "SHA256SUMS")
+    run(*command)
+    run(*command, fail=True)
+    assert run(binary, "--version").strip() == f"ash-cloud {version}"
+    run(binary, "update", "--check", "--version", version)
+    run(binary, "update", "--version", "0.0.0", fail=True)
+    if systemd:
+        assert sys.platform == "linux"
+        try:
+            run(binary, "service", "install", "--local", "--port", str(free_port_pair()))
+            run(binary, "service", "status")
+            run(binary, "status")
+            run(binary, "uninstall", "--yes", fail=True)
+            run(binary, "service", "restart")
+            run(binary, "service", "stop")
+            run(binary, "status", fail=True)
+            run(binary, "service", "start")
+        finally:
+            run(binary, "service", "uninstall")
+        run(binary, "status", fail=True)
+    print("Passed installer, bad checksum, reinstall, version and downgrade checks")
+    for options in ([], ["--auto"]):
+        subprocess.run([sys.executable, Path(__file__).with_name("smoke.py"), binary, *options],
+                       check=True, env=env)
+    subprocess.run([sys.executable, Path(__file__).with_name("device_smoke.py"), binary],
+                   check=True, env=env)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("dist", type=Path)
+    parser.add_argument("--systemd", action="store_true", help="Only on a disposable Linux runner")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as temp:
+        check(args.dist.resolve(), Path(temp).resolve(), args.systemd)
