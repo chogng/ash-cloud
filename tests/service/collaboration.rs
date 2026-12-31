@@ -341,6 +341,8 @@ fn proxy_listener_is_collaboration_only_and_persists_on_restart() {
     for path in [
         "/",
         "/v1/admin/status",
+        "/v1/admin/collaboration/meetings",
+        "/v1/admin/collaboration/manage",
         "/v1/info",
         "/v1/sync",
         "/v1/pair",
@@ -385,4 +387,122 @@ fn proxy_listener_is_collaboration_only_and_persists_on_restart() {
         ),
         team
     );
+}
+
+const MANAGE: &str = "/v1/admin/collaboration/manage";
+#[test]
+fn local_collaboration_console_keeps_member_authority_separate() {
+    let host = Host::start();
+    let deployment = bootstrap(&host);
+    let owner = new_token();
+    let guest = new_token();
+    let list = |kind: &str| {
+        data(
+            host.admin("GET", &format!("/v1/admin/collaboration/{kind}")),
+            200,
+        )
+    };
+    for kind in ["channels", "documents", "calls", "meetings", "media"] {
+        let path = format!("/v1/admin/collaboration/{kind}");
+        check(
+            host.client.get(host.url(&path)).bearer_auth(&deployment),
+            401,
+        );
+        check(
+            host.client
+                .get(format!("http://127.0.0.1:{}{path}", host.port + 1)),
+            404,
+        );
+        let result = list(kind);
+        assert!(!result.to_string().contains(&host.token));
+    }
+    assert_eq!(list("media")["state"], "disabled");
+    check(
+        host.admin("POST", MANAGE).json(&json!({"action":"start"})),
+        400,
+    );
+    let create = json!({"action":"space","credential":deployment,"operation":"create","params":{"name":"confidential","memberName":"Admin","credential":owner}});
+    let mut denied = create.clone();
+    denied["credential"] = json!(host.token);
+    check(host.admin("POST", MANAGE).json(&denied), 403);
+    let space = data(host.admin("POST", MANAGE).json(&create), 200);
+    let edit = json!({"action":"space","credential":owner,"operation":"edit","params":{"spaceId":space["id"],"revision":0,"change":{"type":"create","name":"channel-secret"}}});
+    let channel = data(host.admin("POST", MANAGE).json(&edit), 200);
+    assert_eq!(channel["channels"][0]["name"], "channel-secret");
+    check(host.admin("POST", MANAGE).json(&edit), 409);
+    let invite = json!({"action":"space","credential":owner,"operation":"invite","params":{"credential":guest,"params":{"spaceId":space["id"],"revision":1,"name":"visitor","role":"viewer"}}});
+    check(host.admin("POST", MANAGE).json(&invite), 200);
+    let mut denied = edit;
+    denied["credential"] = json!(guest);
+    denied["params"]["revision"] = json!(2);
+    check(host.admin("POST", MANAGE).json(&denied), 403);
+    let summary = list("channels");
+    assert_eq!(
+        summary["metrics"],
+        json!({"spaces":1,"members":2,"channels":1})
+    );
+    for value in ["confidential", "visitor", "channel-secret", &guest, &owner] {
+        assert!(!summary.to_string().contains(value))
+    }
+    let room = post(
+        &host,
+        &format!("{ROOMS}/open"),
+        &deployment,
+        json!({"clientId":"test","schemaId":"arkdown-markdown-v1","document":EMPTY}),
+        200,
+    );
+    let room_id = &room["snapshot"]["roomId"];
+    let rooms = list("documents?filter=standalone");
+    assert_eq!(rooms["total"], 1);
+    assert_eq!(rooms["items"][0]["id"], *room_id);
+    assert!(!rooms.to_string().contains("AAA="));
+    let mut req = json!({"action":"room","credential":owner,"operation":"members","params":{"roomId":room_id}});
+    check(host.admin("POST", MANAGE).json(&req), 403);
+    req["credential"] = json!(deployment);
+    check(host.admin("POST", MANAGE).json(&req), 200);
+    req["operation"] = json!("open");
+    check(host.admin("POST", MANAGE).json(&req), 400);
+}
+
+#[test]
+fn policies_persist_and_reject_stale_or_invalid_updates() {
+    let mut host = Host::start();
+    for invalid in ["*", "null", "https://bad/withpath", "https://name:pass@bad"] {
+        check(
+            host.admin("POST", MANAGE)
+                .json(&json!({"action":"origins","origins":[invalid],"previous":[]})),
+            400,
+        );
+    }
+    let origin = "https://new-editor.example";
+    for command in [
+        json!({"action":"origins","origins":[origin],"previous":[]}),
+        json!({"action":"retention","days":30,"previous":0}),
+    ] {
+        check(host.admin("POST", MANAGE).json(&command), 204);
+        check(host.admin("POST", MANAGE).json(&command), 409);
+    }
+    for _ in 0..2 {
+        for value in [origin, "https://editor.example"] {
+            check(
+                host.client
+                    .request(reqwest::Method::OPTIONS, host.url("/v1/channels/read"))
+                    .header("Origin", value),
+                204,
+            );
+        }
+        assert_eq!(
+            data(host.admin("GET", "/v1/admin/collaboration/meetings"), 200)["metrics"]["days"],
+            30
+        );
+        host.restart();
+    }
+    let path = host.dir.path().join("collaboration.json");
+    fs::write(&path, b"{}").unwrap();
+    check(
+        host.admin("POST", MANAGE)
+            .json(&json!({"action":"origins","origins":[],"previous":[origin]})),
+        409,
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"{}");
 }

@@ -1,4 +1,14 @@
-export type Page = 'overview' | 'shares' | 'files' | 'sites' | 'devices' | 'database' | 'audit' | 'settings';
+export type ServicePage = 'channels' | 'documents' | 'calls' | 'meetings' | 'media';
+export type Page =
+  | ServicePage
+  | 'overview'
+  | 'shares'
+  | 'files'
+  | 'sites'
+  | 'devices'
+  | 'database'
+  | 'audit'
+  | 'settings';
 export type Info = { origin: string; privateOrigin: string; maxBytes: number; localAdmin: boolean };
 export type Share = {
   id: string;

@@ -28,6 +28,7 @@ import { api, authenticate, logout, pullCatalog, remember, session } from '../ap
 import { Context, Logo, Copy, message } from './ui';
 import { Landscape } from './Landscape';
 import { Overview } from './Overview';
+import { Collaboration, servicePages, isService } from './collaboration';
 import { Catalog } from './Catalog';
 import { Audit, Devices } from './Devices';
 import { DatabasePage, Settings } from './System';
@@ -38,13 +39,14 @@ const pages = {
   shares: ['分享管理', Link2],
   files: ['文件管理', Folder],
   sites: ['站点管理', Globe2],
+  ...servicePages,
   devices: ['设备管理', MonitorSmartphone],
   database: ['数据库', Database],
   audit: ['操作审计', History],
   settings: ['系统设置', Settings2],
 } as const;
 const all = Object.keys(pages) as Page[];
-const local: Page[] = ['devices', 'database', 'audit'];
+const local: Page[] = [...all.filter(isService), 'devices', 'database', 'audit'];
 const idleMinutes = () => Number(localStorage.getItem('ash-idle') ?? 30);
 function expired() {
   const last = Number(sessionStorage.getItem('ash-last'));
@@ -317,8 +319,14 @@ function Shell({ info, toggle }: { info: Info; toggle: ReactNode }) {
         <nav>
           <small>工作空间</small>
           {nav(all.slice(0, 4))}
+          {info.localAdmin && (
+            <>
+              <small>协作服务</small>
+              {nav(all.filter(isService))}
+            </>
+          )}
           <small>系统</small>
-          {nav(all.slice(4))}
+          {nav(['devices', 'database', 'audit', 'settings'])}
         </nav>
         <div className="account">
           <div className="avatar">{info.localAdmin ? 'A' : 'D'}</div>
@@ -397,6 +405,8 @@ function Shell({ info, toggle }: { info: Info; toggle: ReactNode }) {
             >
               {page === 'overview' ? (
                 <Overview />
+              ) : isService(page) ? (
+                <Collaboration key={page} section={page} />
               ) : page === 'devices' ? (
                 <Devices />
               ) : page === 'audit' ? (

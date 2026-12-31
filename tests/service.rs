@@ -367,6 +367,12 @@ fn lan_https_uses_one_persistent_trust_root() {
         200,
     );
     assert_eq!(info["origin"], base);
+    check(
+        client
+            .get(format!("{base}/v1/admin/collaboration/channels"))
+            .bearer_auth(&host.token),
+        404,
+    );
     let bootstrap = fs::read_to_string(host.dir.path().join("collaboration.token")).unwrap();
     check(
         client

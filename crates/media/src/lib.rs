@@ -1,6 +1,28 @@
 //! A single launch lock serializes startup, supervision and authorized calls.
 //! External servers never enter the local process lifecycle.
-use super::{config::LiveKit, setting};
+use ash_cloud_collaboration_api::{CallMedia, Participant, RecorderMedia, Ticket};
+use livekit_protocol::{TrackSource, TrackType};
+use serde::Deserialize;
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct LiveKit {
+    pub mode: Option<String>,
+    pub server_url: String,
+    pub api_url: String,
+    pub api_key: String,
+    pub secret_file: PathBuf,
+    pub server_path: Option<PathBuf>,
+    pub config: Option<PathBuf>,
+}
+
+fn setting(name: &str) -> Result<Option<String>> {
+    match env::var(name) {
+        Ok(value) => Ok(Some(value)),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(_) => anyhow::bail!("Invalid {name}"),
+    }
+}
+
 use anyhow::{Context, Result, ensure};
 use ash_secrets::SecretValue;
 use livekit_api::{MediaService, ServiceError};
@@ -28,14 +50,16 @@ pub enum MediaMode {
     Always,
 }
 
-pub(super) struct Media {
+pub struct Media {
     service: MediaService,
-    pub(super) rooms: livekit_sdk_api::services::room::RoomClient,
+    signal: String,
+    endpoint: String,
+    rooms: livekit_sdk_api::services::room::RoomClient,
     local: Option<Launch>,
 }
 
 struct Launch {
-    always: bool,
+    always: std::sync::atomic::AtomicBool,
     binary: PathBuf,
     config: PathBuf,
     api: SocketAddr,
@@ -43,7 +67,7 @@ struct Launch {
 }
 
 impl Media {
-    pub(super) fn configured(dir: &Path, file: Option<LiveKit>) -> Result<Option<Self>> {
+    pub fn configured(dir: &Path, file: Option<LiveKit>) -> Result<Option<Self>> {
         let server = setting("ASH_LIVEKIT_SERVER_URL")?;
         let api = setting("ASH_LIVEKIT_API_URL")?;
         let key = setting("ASH_LIVEKIT_API_KEY")?;
@@ -124,7 +148,7 @@ impl Media {
                 let port = url.port().context("Specify a dedicated LiveKit API port")?;
                 ensure!(port >= 1024, "Invalid LiveKit API port");
                 Some(Launch {
-                    always,
+                    always: always.into(),
                     binary,
                     config,
                     api: ([127, 0, 0, 1], port).into(),
@@ -137,14 +161,18 @@ impl Media {
         };
         Ok(Some(Self {
             service,
+            signal: Url::parse(&server)?.origin().ascii_serialization(),
+            endpoint: Url::parse(&api)?.origin().ascii_serialization(),
             rooms,
             local,
         }))
     }
 
-    pub(super) fn mode(&self) -> MediaMode {
+    pub fn mode(&self) -> MediaMode {
         match &self.local {
-            Some(local) if local.always => MediaMode::Always,
+            Some(local) if local.always.load(std::sync::atomic::Ordering::Acquire) => {
+                MediaMode::Always
+            }
             Some(_) => MediaMode::OnDemand,
             None => MediaMode::External,
         }
@@ -152,16 +180,16 @@ impl Media {
 
     // Media can be temporarily unavailable while a network interface comes up.
     // Keep the other Cloud services available and retry independently of calls.
-    pub(super) async fn ensure_running(&self) -> Result<()> {
+    pub async fn ensure_running(&self) -> Result<()> {
         if let Some(local) = &self.local
-            && local.always
+            && local.always.load(std::sync::atomic::Ordering::Acquire)
         {
             local.start().await?;
         }
         Ok(())
     }
 
-    pub(super) fn running(&self) -> Option<bool> {
+    pub fn running(&self) -> Option<bool> {
         let mut child = self.local.as_ref()?.child.try_lock().ok()?;
         match child.as_mut() {
             Some(process) => Some(process.try_wait().ok()?.is_none()),
@@ -169,14 +197,14 @@ impl Media {
         }
     }
 
-    pub(super) async fn ready(&self) -> Result<&MediaService, ServiceError> {
+    async fn ready(&self) -> Result<&MediaService, ServiceError> {
         if let Some(local) = &self.local {
             local.start().await.map_err(|_| ServiceError::Request)?;
         }
         Ok(&self.service)
     }
 
-    pub(super) async fn shutdown(&self) {
+    pub async fn shutdown(&self) {
         if let Some(local) = &self.local
             && let Some(mut child) = local.child.lock().await.take()
         {
@@ -228,3 +256,88 @@ impl Launch {
         }
     }
 }
+
+fn ticket(grant: livekit_api::JoinCredential) -> Ticket {
+    Ticket {
+        token: grant.token().to_owned(),
+        server_url: grant.server_url,
+        participant_id: grant.participant_id,
+        expires_at: grant.expires_at,
+    }
+}
+
+#[async_trait::async_trait]
+impl CallMedia for Media {
+    async fn create_room(&self, room: &str) -> Result<()> {
+        Ok(self.ready().await?.create_room(room).await?)
+    }
+    async fn delete_room(&self, room: &str) -> Result<()> {
+        Ok(self.ready().await?.delete_room(room).await?)
+    }
+    async fn join(
+        &self,
+        room: &str,
+        participant: &str,
+        microphone: bool,
+        screen: bool,
+    ) -> Result<Ticket> {
+        Ok(ticket(self.ready().await?.issue_join(
+            room,
+            participant,
+            livekit_api::MediaPermissions {
+                microphone,
+                screen,
+                subscribe: true,
+            },
+        )?))
+    }
+}
+
+#[async_trait::async_trait]
+impl RecorderMedia for Media {
+    async fn prepare(&self) -> Result<()> {
+        self.ready().await?;
+        Ok(())
+    }
+    async fn participants(&self, room: &str) -> Result<Vec<Participant>> {
+        Ok(self
+            .rooms
+            .list_participants(room)
+            .await?
+            .into_iter()
+            .map(|p| Participant {
+                identity: p.identity,
+                microphones: p
+                    .tracks
+                    .into_iter()
+                    .filter(|t| {
+                        t.r#type() == TrackType::Audio && t.source() == TrackSource::Microphone
+                    })
+                    .map(|t| t.sid)
+                    .collect(),
+            })
+            .collect())
+    }
+    fn recorder(&self, room: &str, bot: &str) -> Result<Ticket> {
+        Ok(ticket(self.service.issue_join(
+            room,
+            bot,
+            livekit_api::MediaPermissions {
+                microphone: false,
+                screen: false,
+                subscribe: true,
+            },
+        )?))
+    }
+    async fn remove(&self, room: &str, bot: &str) -> Result<()> {
+        self.rooms.remove_participant(room, bot).await?;
+        Ok(())
+    }
+    async fn subscribe(&self, room: &str, bot: &str, tracks: Vec<String>) -> Result<()> {
+        self.rooms
+            .update_subscriptions(room, bot, tracks, true)
+            .await?;
+        Ok(())
+    }
+}
+pub mod admin;

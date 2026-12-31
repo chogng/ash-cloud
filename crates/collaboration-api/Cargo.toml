@@ -1,0 +1,21 @@
+[package]
+name = "ash-cloud-collaboration-api"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+http = ["dep:axum", "dep:serde", "dep:serde_json"]
+calls = ["dep:ash-call-contract", "dep:tokio", "dep:sqlx"]
+channels = ["dep:ash-collab-contract", "dep:sqlx"]
+
+[dependencies]
+anyhow.workspace = true
+axum = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+sqlx = { workspace = true, optional = true }
+async-trait.workspace = true
+ash-call-contract = { workspace = true, optional = true }
+ash-collab-contract = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }

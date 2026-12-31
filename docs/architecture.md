@@ -4,7 +4,7 @@ Each host runs a single executable. The CLI starts the server, talks to its loop
 
 ## Workspace
 
-The root `ash-cloud` package is the only executable. The ten libraries are Cargo workspace members. Each can be tested with `cargo test --locked -p ash-cloud-NAME`. Cargo resolves the dependencies below in-process.
+The root `ash-cloud` package is the only executable. The sixteen libraries are Cargo workspace members. Each can be tested with `cargo test --locked -p ash-cloud-NAME`. Cargo resolves the dependencies below in-process.
 
 | Library | Direct workspace dependencies | Responsibility |
 | --- | --- | --- |
@@ -16,8 +16,14 @@ The root `ash-cloud` package is the only executable. The ten libraries are Cargo
 | `crates/files` | protocol, storage | Private uploads, file names, link rotation, expiry and downloads |
 | `crates/sites` | protocol, storage | Static manifests, revisions, rollback, port reservation and asset lookup |
 | `crates/sync` | files, share, sites, storage | Full reads, conditional requests, paginated bootstrap and incremental catalog pulls |
-| `crates/collaboration` | None | Collaboration v1 routing, long polls, room and channel access, call coordination and optional LiveKit process lifecycle |
-| `crates/server` | All nine libraries above | Axum adapters, permission checks, console assets, TLS, LAN discovery, startup and shutdown |
+| `crates/collaboration-api` | None | Shared interfaces with optional HTTP, call and channel types |
+| `crates/collab` | collaboration-api | Document rooms, editing, presence, invitations and synchronization |
+| `crates/channel` | collaboration-api | Spaces, membership, messages and resource grants |
+| `crates/call` | collaboration-api | Call store, operation locks, reconciliation and room rotation |
+| `crates/meeting` | collaboration-api | Consent, leases, transcripts, minutes, task claims and retention |
+| `crates/media` | collaboration-api | LiveKit client, tickets, process ownership and diagnostics |
+| `crates/collaboration` | collaboration-api, collab, channel, call, meeting, media | Composes domain services and supplies HTTP authentication, request limits and host configuration |
+| `crates/server` | accounts, auth, files, protocol, share, sites, storage, sync, collaboration | Axum adapters, permission checks, console assets, TLS, LAN discovery, startup and shutdown |
 
 `src/cli/` owns process control, interface selection, QR display and management commands. It calls the server and protocol libraries. The server backup module coordinates SQLite snapshots and installation credentials. The server's `src/http/` maps transport types to domain operations. Its `src/admin/` wires the management routes and fixed console asset list. `src/runtime/` owns listeners, certificates and the instance lock. `sites::Host` lets the server provide TLS and listener handles without a reverse dependency on the server.
 
@@ -46,6 +52,10 @@ The installation routes have no cross-origin browser grants. The server mounts t
 LAN discovery carries a nonce and service port. The Ash desktop client keeps discovery, trust and credential handling in `src/ash/platform/ashCloud` and its settings and scanner in `src/ash/sessions/contrib/share`. A future mobile client can use the same [pairing contract](pairing-v1.md), native camera, scoped trust and secure storage.
 
 ## Collaboration
+
+Each of the five collaboration libraries can be built without the other four. `tests/domains.rs` checks the Cargo graph. The host passes `OpenCall` to channels, `CallEvents` and `CallMedia` to calls, and `ChannelAccess`, `CallAccess` and `RecorderMedia` to meetings. Media converts the LiveKit roster to identities and microphone track IDs. Meeting code never issues a publisher grant. Only the media crate links the LiveKit SDK. The upstream Ash libraries remain pinned together and share their existing channel-backed grant implementation.
+
+Each library owns the SQL for its tables. They share the installation's existing SQLite file to revalidate membership and commit a consent withdrawal and media rotation in one transaction. Only the call implementation reads or updates call snapshots. The console uses a separate read-only connection and paged projections. Names and roles are fetched separately with member credentials. Admin commands use the same authority checks as client actions. Configuration changes and meeting cleanup use their respective owners.
 
 The collaboration crate mounts `/v1/document-collaboration/rooms/*`, `/v1/channels/*` and `/v1/calls/*` on the main Axum router. The optional proxy listener mounts only these routes. All listeners share a single collaboration runtime and LiveKit launcher. Origin and bearer checks run separately from the content CORS layer. Up to 48 of 64 concurrent requests can be long polls. Tokio watch notifications wake waiting requests after a change. Polls recheck persisted state every 250 ms and return after 25 seconds.
 

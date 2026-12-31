@@ -1,10 +1,10 @@
 //! Authorize the shared claim. Private execution targets, prompts and replies stay in Ash.
 use super::{
-    DENIED, Host, INVALID, Input, Meeting, STALE, channel_grant, digest, identity, minutes, reject,
-    require,
+    Context, DENIED, INVALID, Input, Meeting, STALE, channel_grant, digest, identity, minutes,
+    reject, require,
 };
 use anyhow::Result;
-use ash_collab::channels::ChannelRole;
+use ash_cloud_collaboration_api::ChannelRole;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{Connection, Row, SqliteConnection};
@@ -82,7 +82,7 @@ pub(super) async fn list(
     Ok(Value::Array(items))
 }
 
-pub(super) async fn change(host: &Host, request: &Input<'_>) -> Result<Value> {
+pub(super) async fn change(host: &Context<'_>, request: &Input<'_>) -> Result<Value> {
     require(request.body.len() <= 8192, INVALID)?;
     let p: Assignment = request.decode().ok_or_else(|| reject(INVALID))?;
     require(
@@ -93,7 +93,7 @@ pub(super) async fn change(host: &Host, request: &Input<'_>) -> Result<Value> {
     let grant = channel_grant(host, request.token, p.space_id, p.channel_id).await?;
     let mut db = host.meetings.0.lock().await;
     let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
-    let (call, actor) = identity(&mut tx, &grant).await?;
+    let (call, actor) = identity(host, &mut tx, &grant).await?;
     require(
         actor.id == p.member_id && actor.role != ChannelRole::Viewer,
         DENIED,

@@ -169,6 +169,7 @@ pub(crate) fn routes(app: &App, loopback: bool) -> Router<App> {
     let mut routes = admin.merge(console::routes());
     if loopback {
         let local = devices::routes()
+            .merge(app.collaboration.admin_routes())
             .route("/v1/admin/audit", get(audit::list))
             .route(
                 "/v1/admin/maintenance",

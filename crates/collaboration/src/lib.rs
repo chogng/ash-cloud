@@ -1,46 +1,45 @@
 //! Ash collaboration v1 on the Cloud HTTP listener. State and credentials are
 //! deliberately separate from the content catalog and device pairing.
-mod calls;
-mod channels;
+mod admin;
 mod config;
-mod documents;
-mod media;
-mod meetings;
-
 use anyhow::{Result, ensure};
-use ash_collab::{SqliteRoomStore, channels::ChannelStore};
+use ash_cloud_call as calls;
+use ash_cloud_channel as channels;
+use ash_cloud_collab as documents;
+use ash_cloud_collaboration_api::{CallAccess, Input, OpenCall, RecorderMedia, unauthorized};
+use ash_cloud_media as media;
+use ash_cloud_meeting as meetings;
 use axum::{
     Router,
-    body::{Bytes, to_bytes},
+    body::to_bytes,
     extract::{Request, State},
-    http::{HeaderValue, Method, StatusCode, Uri, header},
+    http::{HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
     routing::any,
 };
 pub use config::Proxy;
 pub use media::MediaMode;
-use serde::de::DeserializeOwned;
+
 use std::{env, path::Path, sync::Arc, time::Duration};
 use subtle::ConstantTimeEq;
 use tokio::sync::{Semaphore, watch};
 
 pub const DATABASE: &str = "collaboration.sqlite3";
 pub const TOKEN: &str = "collaboration.token";
-const POLL_TIMEOUT: Duration = Duration::from_secs(25);
-const EXTERNAL_HOST_RECHECK: Duration = Duration::from_millis(250);
-const DOCUMENTS: &str = "/v1/document-collaboration/rooms/";
-
 #[derive(Clone)]
 pub struct Collaboration(Arc<Host>);
 
 struct Host {
     proxy: Option<Proxy>,
-    rooms: SqliteRoomStore,
-    channels: ChannelStore,
+    rooms: documents::Documents,
+    channels: channels::Channels,
+    media: Option<Arc<media::Media>>,
     meetings: meetings::Meetings,
     calls: Option<calls::CallRuntime>,
     bootstrap: ash_secrets::SecretValue,
-    origins: Vec<HeaderValue>,
+    origins: std::sync::RwLock<Vec<HeaderValue>>,
+    file: tokio::sync::Mutex<config::HostFile>,
+    monitor: tokio::sync::Mutex<sqlx::SqliteConnection>,
     requests: Semaphore,
     polls: Semaphore,
     updates: watch::Sender<()>,
@@ -64,8 +63,8 @@ impl Collaboration {
             valid_token(&bootstrap),
             "Invalid collaboration bootstrap credential"
         );
-        let settings = config::Config::load(dir)?;
-        let media = media::Media::configured(dir, settings.livekit)?;
+        let (settings, file) = config::HostFile::load(dir)?;
+        let media = media::Media::configured(dir, settings.livekit)?.map(Arc::new);
         let path = dir.join(DATABASE);
         let env_origins = setting("ASH_COLLABORATION_ALLOWED_ORIGIN")?.unwrap_or_default();
         let origins = env_origins
@@ -81,12 +80,13 @@ impl Collaboration {
                 Ok(HeaderValue::from_str(s)?)
             })
             .collect::<Result<Vec<_>>>()?;
-        let rooms = SqliteRoomStore::open_at(&path)
-            .await
-            .map_err(anyhow::Error::msg)?;
-        let channels = ChannelStore::open(&path).await?;
-        let calls = match media {
-            Some(media) => Some(calls::CallRuntime::open(&path, media).await?),
+        let updates = watch::Sender::new(());
+        let rooms = documents::Documents::open(&path, updates.clone()).await?;
+        let channels = channels::Channels::open(&path, updates.clone()).await?;
+        let calls = match &media {
+            Some(media) => {
+                Some(calls::CallRuntime::open(&path, media.clone(), updates.clone()).await?)
+            }
             None => None,
         };
         Ok(Self(Arc::new(Host {
@@ -95,11 +95,23 @@ impl Collaboration {
             channels,
             meetings: meetings::Meetings::open(&path).await?,
             calls,
-            origins,
+            media,
+            origins: std::sync::RwLock::new(origins),
+            file: tokio::sync::Mutex::new(file),
+            monitor: tokio::sync::Mutex::new({
+                use sqlx::Connection;
+                sqlx::SqliteConnection::connect_with(
+                    &sqlx::sqlite::SqliteConnectOptions::new()
+                        .filename(&path)
+                        .read_only(true)
+                        .busy_timeout(Duration::from_secs(3)),
+                )
+                .await?
+            }),
             bootstrap: ash_secrets::SecretValue::new(bootstrap.into_bytes()),
             requests: Semaphore::new(64),
             polls: Semaphore::new(48),
-            updates: watch::Sender::new(()),
+            updates,
         })))
     }
 
@@ -117,7 +129,7 @@ impl Collaboration {
 
     /// None for external/disabled media or while the launcher owns the lock.
     pub fn managed_media_running(&self) -> Option<bool> {
-        self.0.calls.as_ref()?.media.running()
+        self.0.media.as_ref()?.running()
     }
 
     pub fn calls_enabled(&self) -> bool {
@@ -126,25 +138,25 @@ impl Collaboration {
 
     pub fn media_mode(&self) -> MediaMode {
         self.0
-            .calls
+            .media
             .as_ref()
-            .map_or(MediaMode::Disabled, |c| c.media.mode())
+            .map_or(MediaMode::Disabled, |m| m.mode())
     }
 
     pub async fn start_media(&self) {
-        if let Some(calls) = &self.0.calls
-            && let Err(error) = calls.media.ensure_running().await
+        if let Some(media) = &self.0.media
+            && let Err(error) = media.ensure_running().await
         {
             eprintln!("LiveKit unavailable at startup, will retry: {error:#}");
         }
     }
 
     pub async fn supervise_media(&self) {
-        let Some(calls) = &self.0.calls else { return };
+        let Some(media) = &self.0.media else { return };
         let mut delay = 1;
         loop {
             tokio::time::sleep(Duration::from_secs(delay)).await;
-            match calls.media.ensure_running().await {
+            match media.ensure_running().await {
                 Ok(()) => delay = 1,
                 Err(error) => {
                     delay = (delay * 2).min(30);
@@ -155,59 +167,33 @@ impl Collaboration {
     }
 
     pub async fn recover(&self) {
-        let Some(calls) = &self.0.calls else { return };
+        let (Some(media), Some(calls)) = (self.0.media.as_deref(), self.0.calls.as_ref()) else {
+            return;
+        };
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
             // The store keeps unfinished operations durable across failed attempts.
-            let _ = self.0.meetings.recover(&calls.media).await;
-            let _ = calls.recover(&self.0.updates).await;
+            let _ = self.0.meetings.recover(calls, media).await;
+            let _ = calls.recover().await;
         }
     }
 
     pub async fn shutdown(&self) {
-        if let Some(calls) = &self.0.calls {
-            calls.media.shutdown().await;
+        if let Some(media) = &self.0.media {
+            media.shutdown().await;
         }
     }
-}
-
-struct Input<'a> {
-    method: Method,
-    uri: Uri,
-    token: &'a str,
-    bootstrap: bool,
-    body: Bytes,
-    json: bool,
-}
-
-impl Input<'_> {
-    fn decode<T: DeserializeOwned>(&self) -> Option<T> {
-        if !self.json {
-            return None;
-        }
-        serde_json::from_slice(&self.body).ok()
-    }
-
-    fn cursor(&self, key: &str) -> Option<u64> {
-        let (name, raw) = self.uri.query()?.split_once('=')?;
-        let value = raw.parse::<u64>().ok()?;
-        (name == key && value <= 9_007_199_254_740_991).then_some(value)
-    }
-}
-
-fn unauthorized() -> Response {
-    (
-        StatusCode::UNAUTHORIZED,
-        [(header::WWW_AUTHENTICATE, "Bearer")],
-    )
-        .into_response()
 }
 
 async fn handle(State(service): State<Collaboration>, req: Request) -> Response {
     let host = &*service.0;
     let mut origins = req.headers().get_all(header::ORIGIN).iter();
     let origin = origins.next().cloned();
-    if origins.next().is_some() || origin.as_ref().is_some_and(|v| !host.origins.contains(v)) {
+    if origins.next().is_some()
+        || origin
+            .as_ref()
+            .is_some_and(|v| !host.origins.read().is_ok_and(|values| values.contains(v)))
+    {
         return StatusCode::FORBIDDEN.into_response();
     }
     let mut response = if req.method() == Method::OPTIONS {
@@ -292,13 +278,31 @@ async fn dispatch(host: &Host, req: Request) -> Response {
             | "/v1/channels/meeting-minutes"
             | "/v1/channels/meeting-assignment"
     ) {
-        meetings::handle(host, &input).await
+        meetings::handle(
+            &meetings::Context {
+                channels: &host.channels,
+                meetings: &host.meetings,
+                updates: &host.updates,
+                calls: host
+                    .calls
+                    .as_ref()
+                    .zip(host.media.as_deref())
+                    .map(|(c, m)| (c as &dyn CallAccess, m as &dyn RecorderMedia)),
+            },
+            &input,
+        )
+        .await
     } else if path.starts_with("/v1/channels/") {
-        channels::handle(host, &input).await
+        channels::handle(
+            &host.channels,
+            host.calls.as_ref().map(|c| c as &dyn OpenCall),
+            &input,
+        )
+        .await
     } else if path.starts_with("/v1/calls/") {
-        calls::handle(host, &input).await
+        calls::handle(host.calls.as_ref(), &host.meetings, &input).await
     } else {
-        documents::handle(host, &input)
+        documents::handle(&host.rooms, &input)
             .await
             .unwrap_or_else(IntoResponse::into_response)
     }

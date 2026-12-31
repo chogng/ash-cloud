@@ -39,6 +39,14 @@ async function request(path, method, body, headers) {
       logout('管理密钥无效或授权已撤销，请重新登录。');
       throw new Error('管理密钥无效，请重新输入。');
     }
+    if (path.startsWith('admin/collaboration/')) {
+      if (response.status === 403) throw new Error('请检查协作密钥、成员身份和操作权限。');
+      if (response.status === 409) throw new Error('数据或配置已经变更，请刷新后重试。');
+      if (response.status === 503) throw new Error('媒体服务不可用或房间仍在使用中，请先检查媒体服务。');
+      if (response.status === 400 || response.status === 422)
+        throw new Error('无法保存，请检查输入、重复名称和成员权限。');
+      throw new Error('协作服务请求失败 (' + response.status + ')');
+    }
     if (response.status === 429) throw new Error('已有任务在运行或请求过于频繁，请稍后再试。');
     if (response.status === 404) throw new Error('资源不存在或已被移除，请刷新后重试。');
     if (response.status === 409) throw new Error('版本已变化，请刷新后重试。');

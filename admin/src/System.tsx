@@ -352,7 +352,7 @@ function Security() {
   );
 }
 export function Settings() {
-  const { info, status, open } = useApp();
+  const { info, status, open, go } = useApp();
   return (
     <>
       <Heading title="系统设置" hint="管理服务器连接、存储策略和此浏览器的安全偏好。" />
@@ -374,13 +374,23 @@ export function Settings() {
         <div>
           <Security />
           {status && (
-            <Panel title="协作服务">
+            <Panel
+              title="协作服务"
+              action={
+                <button className="textlink" onClick={() => go('media')}>
+                  媒体诊断
+                </button>
+              }
+            >
               <Address name="协作地址" value={status.collaboration.origin} />
               {status.collaboration.proxyOrigin && (
                 <Address name="协作代理地址" value={status.collaboration.proxyOrigin} />
               )}
               <div className="line">
-                频道、消息与文档<b>已启用</b>
+                频道与文档
+                <button className="textlink" onClick={() => go('channels')}>
+                  管理空间
+                </button>
               </div>
               <div className="line">
                 LiveKit 通话

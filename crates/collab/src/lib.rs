@@ -1,5 +1,24 @@
 //! The wire format is shared with Ash's standalone local call host.
-use super::{DOCUMENTS, EXTERNAL_HOST_RECHECK, Host, Input, POLL_TIMEOUT, unauthorized};
+use ash_cloud_collaboration_api::{
+    DOCUMENTS, EXTERNAL_HOST_RECHECK, Input, POLL_TIMEOUT, unauthorized,
+};
+use ash_collab::SqliteRoomStore;
+use tokio::sync::watch;
+
+pub struct Documents {
+    rooms: SqliteRoomStore,
+    updates: watch::Sender<()>,
+}
+impl Documents {
+    pub async fn open(path: &std::path::Path, updates: watch::Sender<()>) -> anyhow::Result<Self> {
+        Ok(Self {
+            rooms: SqliteRoomStore::open_at(path)
+                .await
+                .map_err(anyhow::Error::msg)?,
+            updates,
+        })
+    }
+}
 use ash_collab::{
     RoomOpenParams, RoomPrincipal, RoomReplay, RoomRole, RoomStatusParams, RoomSubmitParams,
     RoomSubmitResult,
@@ -13,7 +32,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::json;
 use tokio::time::{Instant, timeout};
 
-pub(super) enum Error {
+pub enum Error {
     Unauthorized,
     Bad(&'static str),
     Domain(String),
@@ -73,7 +92,7 @@ struct Presence {
 }
 
 async fn principal(
-    host: &Host,
+    host: &Documents,
     input: &Input<'_>,
     id: Option<&str>,
 ) -> Result<RoomPrincipal, Error> {
@@ -100,7 +119,7 @@ fn decode<T: DeserializeOwned>(input: &Input<'_>) -> Result<T, Error> {
         .ok_or(Error::Bad("Invalid collaboration room request"))
 }
 
-pub(super) async fn handle(host: &Host, input: &Input<'_>) -> Result<Response, Error> {
+pub async fn handle(host: &Documents, input: &Input<'_>) -> Result<Response, Error> {
     let action = input.uri.path().strip_prefix(DOCUMENTS).unwrap_or_default();
     let rooms = &host.rooms;
     let response = match (input.method.as_str(), action) {
@@ -170,7 +189,7 @@ pub(super) async fn handle(host: &Host, input: &Input<'_>) -> Result<Response, E
     Ok(response)
 }
 
-async fn read(host: &Host, input: &Input<'_>, action: &str) -> Result<Response, Error> {
+async fn read(host: &Documents, input: &Input<'_>, action: &str) -> Result<Response, Error> {
     let Some((id, kind @ ("audit" | "members" | "updates" | "presence"))) = action.split_once('/')
     else {
         return Ok(StatusCode::NOT_FOUND.into_response());
@@ -219,3 +238,4 @@ async fn read(host: &Host, input: &Input<'_>, action: &str) -> Result<Response, 
         }
     }
 }
+pub mod admin;

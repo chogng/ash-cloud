@@ -36,6 +36,18 @@ Open **系统设置 → 协作服务** on the local console as the installation 
 - For shared documents and channel notes, set `ASH_COLLABORATION_ALLOWED_ORIGIN` before starting Cloud. Use the exact origin of the Ash renderer, including scheme and any non-default port. Multiple origins are comma-separated. Omit paths and trailing slashes. For example, a browser editor running at `https://editor.example` needs that origin in the allowlist. Requests without an Origin header still require bearer authentication. By default all requests carrying an Origin header are denied.
 - The channel client and editor fetch transport use their own certificate trust. Cloud pairing alone does not install the Cloud CA in those trust stores. For LAN use follow the [certificate instructions](../README.md#external-browsers-and-link-recipients) for the client. The main listener enforces the configured IP and port. The private share and site listeners have no collaboration routes.
 
+## Local console
+
+Use the installation key on the loopback console. The five pages live under **协作服务**. They are unavailable through the proxy, LAN admin API, private links and paired credentials. The loopback pages read `GET /v1/admin/collaboration/{channels,documents,calls,meetings,media}`. Lists use zero-based `page` and return up to 12 items. Actions use `POST /v1/admin/collaboration/manage`. The server does not accept arbitrary upstream URLs or paths.
+
+- **频道管理** shows counts and local row numbers. Connecting a space requires a member credential. The server checks the member's role and current revision for edits, invitations and access changes. Creating a space requires the deployment credential. Save the new owner's sign-in key before closing the dialog.
+- **文档协作** shows versions, checkpoint positions and clients seen in the last minute. Member management requires a room owner key. Channel notes inherit channel membership. The origin list saves exact HTTP(S) origins in `collaboration.json` and applies the change immediately. Environment entries remain active.
+- **通话管理** distinguishes registered devices from live connections. Elapsed time is for the current LiveKit room. An ended call has no historical duration. Ending a call requires its owner credential.
+- **会议管理** shows status and counts without transcripts, titles, speaker names or the text of assignments. Retention defaults to 0 (keep indefinitely). Enabling 1–3650 days permanently removes expired ended meetings, their segments, minutes and claims from this database, including existing records. Cleanup processes up to 100 meetings per minute. Backups and material copied elsewhere are unaffected. Restoring a database also restores the retention setting.
+- **媒体服务** queries authenticated LiveKit room statistics. A successful probe does not test client connectivity. Inspecting a dormant child leaves it stopped. A manual restart requires a managed child and an API response with no rooms. File-configured managed deployments can switch between always-on and on-demand operation. Switching to on-demand leaves a running child alone. External media remains under the control of its operator.
+
+The console never stores member or room credentials in browser storage. Leaving the page drops the selected identity. Settings file updates reject a changed file. Restart Cloud to load manual edits before making further changes in the console.
+
 ## Optional LiveKit
 
 Use the [host file](#tailscale-serve) or the environment before `up` or `start`. Restart Cloud after changing settings. A `livekit` object and any `ASH_LIVEKIT_*` deployment settings are mutually exclusive. Incomplete settings fail startup. Without either source the media mode is `disabled`. Calls return 503 and no media process starts.
@@ -65,7 +77,7 @@ Use matching Ash desktop, media helper and Cloud builds. Install a local dictati
 
 The host runs a listen-only assistant with automatic subscription disabled and a separate local recognizer for each microphone, up to eight tracks. Cloud checks the current room, member, microphone SID, consent and recorder lease before accepting final text. The host desktop is trusted to run the supplied recorder and report the recognized text accurately. No raw audio is stored. If the recorder stops checking in, its lease expires after 12 seconds. Incomplete phrases are discarded on interruption.
 
-The channel's **Meeting history** action works outside a call. Only confirmed attendees who still have channel access can read a transcript. Meeting records and speaker names remain in `collaboration.sqlite3` and its backups. There is no automatic expiry.
+The channel's **Meeting history** action works outside a call. Only confirmed attendees who still have channel access can read a transcript. Meeting records and speaker names remain in `collaboration.sqlite3` and its backups. Automatic expiry is off by default. See [meeting retention](#local-console).
 
 Open a meeting to review the transcript, including gaps caused by pauses, lost recorder leases or room changes. An owner with read access can select **Generate minutes** after transcription ends and choose a range of statements. Confirming sends the selected text, speaker names, times and sequence numbers to the configured Ash model provider. Each summary, decision and action item links to the corresponding statements. Action items are suggestions and never execute tools. Check the cited speech before relying on the draft.
 

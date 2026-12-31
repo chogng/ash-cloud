@@ -187,6 +187,11 @@ pub async fn start(dir: &Path, lan: Option<Ipv4Addr>, port: u16) -> Result<()> {
     let mut recovery = JoinSet::new();
     if matches!(app.collaboration.media_mode(), MediaMode::Always) {
         app.collaboration.start_media().await;
+    }
+    if matches!(
+        app.collaboration.media_mode(),
+        MediaMode::Always | MediaMode::OnDemand
+    ) {
         let service = app.collaboration.clone();
         recovery.spawn(async move { service.supervise_media().await });
     }
@@ -206,7 +211,8 @@ pub async fn start(dir: &Path, lan: Option<Ipv4Addr>, port: u16) -> Result<()> {
             _= &mut stopping => break,
             Some(status)=recovery.join_next()=> {status?; anyhow::bail!("Collaboration worker stopped unexpectedly")},
             Some(status)=servers.join_next()=> {status??; anyhow::bail!("Listener stopped unexpectedly")},
-            _=cleanup.tick()=>{if app.db.clean().await.is_err(){eprintln!("Automatic cleanup failed")}}
+            _=cleanup.tick()=>{if app.db.clean().await.is_err(){eprintln!("Automatic cleanup failed")}
+                if app.collaboration.clean_meetings().await.is_err(){eprintln!("Meeting cleanup failed")}}
         }
     }
     recovery.shutdown().await;

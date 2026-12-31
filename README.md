@@ -44,6 +44,8 @@ Open **Settings → Ash Cloud** in Ash Desktop on the same LAN. Select **Pair wi
 
 ## Channels, shared documents and calls
 
+The loopback console has a **协作服务** section with dedicated channels, documents, calls, meetings and media pages. The [console guide](docs/collaboration.md#local-console) covers member credentials, LiveKit checks, editor origins and meeting retention.
+
 The main listener also hosts document collaboration, channels, notes and messages. Use `./ash-cloud collaboration-token` on the host to create a space. Each member joins using a separate invitation. Configure the editor origin for notes and documents. LiveKit can run externally, launch on demand, or start with Cloud and restart automatically after an exit. A dedicated loopback listener lets [Tailscale Serve](docs/collaboration.md#tailscale-serve) keep existing collaboration addresses without exposing the console. See [connection, migration and media settings](docs/collaboration.md).
 
 ## Connect another device
@@ -224,7 +226,7 @@ Removal uses known installation filenames and the instance lock. Backups, web re
 
 ## Build from source
 
-The [workspace architecture](docs/architecture.md) separates ten Rust libraries from the single CLI. Console assets in `admin/` and SQL in `migrations/` are compiled into the executable. The release tooling and target definitions live in `deploy/`.
+The [workspace architecture](docs/architecture.md) separates sixteen Rust libraries from the single CLI. Console assets in `admin/` and SQL in `migrations/` are compiled into the executable. The release tooling and target definitions live in `deploy/`.
 
 For frontend development, use Node.js 22 or newer, then run `npm ci --prefix admin` and `npm run build --prefix admin` before rebuilding Rust. Commit the generated `admin/dist/app.js` with the React and TypeScript sources. The build type-checks the console and tests cursor handling. Normal Cargo builds and installed binaries use the embedded assets without Node.js.
 

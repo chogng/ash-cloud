@@ -53,7 +53,7 @@ def request(number, path, key, body=None, expected=200):
         response = error
     with response:
         assert response.status == expected, (path, response.status)
-        return json.load(response)
+        return json.load(response) if response.headers.get_content_type() == "application/json" else None
 
 
 def check_grants(join, sources):
@@ -409,6 +409,10 @@ def smoke(args, root):
         assert json.loads(cli("admin", "status"))["collaboration"]["media"] == "onDemand"
         request(cloud, "calls/create", bob, create, 403)
         assert not listening(api)
+        master = (data / "admin.token").read_text().strip()
+        console = "admin/collaboration/"
+        assert request(cloud, console + "media", master)["state"] == "stopped"
+        assert not listening(api)
         room = request(cloud, "calls/create", bootstrap, create)
         assert listening(api) and room["mediaState"]["state"] == "ready"
         assert request(cloud, "calls/create", bootstrap, create) == room
@@ -418,12 +422,26 @@ def smoke(args, root):
         first = request(cloud, "calls/join", owner, {"deviceId": "desktop"})
         second = request(cloud, "calls/join", bob, {"deviceId": "laptop"})
         assert second["participantToken"] and second["microphone"]
+        calls = request(cloud, console + "calls?filter=open", master)
+        assert calls["metrics"]["devices"] >= 2
+        row = calls["items"][0]
+        assert row["members"] == 2 and row["devices"] == 2 and row["online"] == 0
+        assert all(value not in json.dumps(calls) for value in (owner, bob, room["mediaRoom"], "desktop", "laptop"))
+        request(cloud, console + "manage", master, {"action": "restart"}, 503)
+        request(cloud, console + "manage", master, {
+            "action": "end", "number": row["number"], "credential": bob,
+            "params": {"operationId": "denied", "revision": row["revision"]}}, 403)
+        assert request(cloud, console + "media", master)["state"] == "online"
         for participant in (first, second):
             check_grants(participant, {"microphone", "screen_share"})
         if args.audio:
             asyncio.run(audio(first, second))
             print("Passed two-client audio delivery")
             asyncio.run(meeting(cloud, bootstrap))
+            history = request(cloud, console + "meetings?filter=ended", master)
+            assert history["metrics"]["minutes"] >= 1
+            assert any(row["versions"] >= 3 and row["claims"] == 1 for row in history["items"])
+            assert all(value not in json.dumps(history) for value in ("Alice", "Bob", "Release on Friday", "lease_hash"))
         changed = request(cloud, "calls/role", owner, {
             "operationId": "role", "revision": invited["revision"],
             "memberId": second["member"]["id"], "role": "listener"
@@ -462,6 +480,11 @@ def smoke(args, root):
         state = json.loads(cli("admin", "status"))["collaboration"]
         assert state["media"] == "onDemand" and state["mediaRunning"] is False
         assert not listening(api)
+        request(cloud, console + "manage", master, {"action": "start"}, 204)
+        request(cloud, console + "manage", master, {"action": "restart"}, 204)
+        request(cloud, console + "manage", master, {"action": "mode", "always": True, "previous": False}, 204)
+        assert json.loads(settings.read_text())["livekit"]["mode"] == "always"
+        assert request(cloud, console + "media", master)["mode"] == "always"
         owner = secrets.token_hex(32)
         room = request(cloud, "calls/create", bootstrap,
                        {"operationId": "file-create", "ownerCredential": owner})
@@ -539,6 +562,7 @@ def smoke(args, root):
     try:
         cli("up", "--local")
         assert json.loads(cli("admin", "status"))["collaboration"]["media"] == "external"
+        request(cloud, console + "manage", master, {"action": "restart"}, 400)
         request(cloud, "calls/create", bootstrap,
                 {"operationId": "pending", "ownerCredential": owner}, 503)
         assert not listening(api)

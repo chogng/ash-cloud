@@ -1,11 +1,17 @@
-use super::{Host, Input, media::Media};
+//! Durable call operations, per-room serialization and media reconciliation.
+use ash_cloud_collaboration_api::{
+    CallAccess, CallEvents, CallMedia, EXTERNAL_HOST_RECHECK, Input, OpenCall, OpenError,
+    POLL_TIMEOUT,
+};
 use axum::{
     Json,
     http::StatusCode,
     response::{IntoResponse, Response},
 };
 use call::{CallError, CallRole, CallSnapshot, CallStore, MediaState, MemberCredential};
-use livekit_api::MediaPermissions;
+use sqlx::SqliteConnection;
+use tokio::sync::watch;
+
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -13,23 +19,29 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-pub(super) struct CallRuntime {
-    pub(super) store: CallStore,
-    pub(super) media: Media,
+pub struct CallRuntime {
+    store: CallStore,
+    media: Arc<dyn CallMedia>,
+    updates: watch::Sender<()>,
     // A room operation and its durable completion cannot race another room operation.
     operations: Mutex<std::collections::HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
 }
 
 impl CallRuntime {
-    pub(super) async fn open(path: &Path, media: Media) -> Result<Self, CallError> {
+    pub async fn open(
+        path: &Path,
+        media: Arc<dyn CallMedia>,
+        updates: watch::Sender<()>,
+    ) -> Result<Self, CallError> {
         Ok(Self {
             store: CallStore::open(path).await?,
             media,
+            updates,
             operations: Mutex::new(std::collections::HashMap::new()),
         })
     }
 
-    pub(super) fn operation_lock(&self, key: &str) -> Result<Arc<tokio::sync::Mutex<()>>, Failure> {
+    fn operation_lock(&self, key: &str) -> Result<Arc<tokio::sync::Mutex<()>>, Failure> {
         let mut locks = self.operations.lock().map_err(|_| CallError::Storage)?;
         locks.retain(|_, value| value.strong_count() > 0);
         if let Some(lock) = locks.get(key).and_then(std::sync::Weak::upgrade) {
@@ -40,10 +52,7 @@ impl CallRuntime {
         Ok(lock)
     }
 
-    pub(super) async fn recover(
-        &self,
-        updates: &tokio::sync::watch::Sender<()>,
-    ) -> Result<(), Failure> {
+    pub async fn recover(&self) -> Result<(), Failure> {
         self.store.refresh_channels().await?;
         for pending in self.store.pending_media().await? {
             let lock = self.operation_lock(&pending.id)?;
@@ -64,7 +73,7 @@ impl CallRuntime {
                 continue;
             };
             if self.reconcile(current).await.is_ok() {
-                updates.send_replace(());
+                self.updates.send_replace(());
             }
         }
         Ok(())
@@ -72,25 +81,13 @@ impl CallRuntime {
 
     async fn reconcile(&self, snapshot: CallSnapshot) -> Result<CallSnapshot, Failure> {
         match &snapshot.media_state {
-            MediaState::Preparing => {
-                self.media
-                    .ready()
-                    .await?
-                    .create_room(&snapshot.media_room)
-                    .await?
-            }
+            MediaState::Preparing => self.media.create_room(&snapshot.media_room).await?,
             MediaState::Rotating { previous_room } => {
-                let service = self.media.ready().await?;
+                let service = &self.media;
                 service.delete_room(previous_room).await?;
                 service.create_room(&snapshot.media_room).await?;
             }
-            MediaState::Closing => {
-                self.media
-                    .ready()
-                    .await?
-                    .delete_room(&snapshot.media_room)
-                    .await?
-            }
+            MediaState::Closing => self.media.delete_room(&snapshot.media_room).await?,
             MediaState::Ready | MediaState::Closed => return Ok(snapshot),
         }
         self.store
@@ -98,25 +95,23 @@ impl CallRuntime {
             .await
             .map_err(Failure::from)
     }
-
-    pub(super) async fn open_channel(
-        &self,
-        credential: &str,
-    ) -> Result<(), ash_collab::channels::ChannelError> {
-        use ash_collab::channels::ChannelError;
+}
+#[async_trait::async_trait]
+impl OpenCall for CallRuntime {
+    async fn open_channel(&self, credential: &str) -> Result<(), OpenError> {
         let map = |error| match error {
-            CallError::Denied => ChannelError::Denied,
-            _ => ChannelError::Transport,
+            CallError::Denied => OpenError::Denied,
+            _ => OpenError::Unavailable,
         };
         let credential = MemberCredential::parse(credential.into()).map_err(map)?;
         let snapshot = self.store.open_channel(&credential).await.map_err(map)?;
         let lock = self
             .operation_lock(&snapshot.id)
-            .map_err(|_| ChannelError::Storage)?;
+            .map_err(|_| OpenError::Storage)?;
         let _operation = lock.lock().await;
         self.reconcile(self.store.read(&credential).await.map_err(map)?)
             .await
-            .map_err(|_| ChannelError::Transport)?;
+            .map_err(|_| OpenError::Unavailable)?;
         Ok(())
     }
 }
@@ -177,7 +172,7 @@ struct Document {
     change: call::CallDocumentChange,
 }
 
-pub(super) enum Failure {
+pub enum Failure {
     Domain(CallError),
     Media,
 }
@@ -186,17 +181,21 @@ impl From<CallError> for Failure {
         Self::Domain(value)
     }
 }
-impl From<livekit_api::ServiceError> for Failure {
-    fn from(_: livekit_api::ServiceError) -> Self {
+impl From<anyhow::Error> for Failure {
+    fn from(_: anyhow::Error) -> Self {
         Self::Media
     }
 }
 
-pub(super) async fn handle(host: &Host, request: &Input<'_>) -> Response {
-    let Some(runtime) = &host.calls else {
+pub async fn handle(
+    runtime: Option<&CallRuntime>,
+    events: &dyn CallEvents,
+    request: &Input<'_>,
+) -> Response {
+    let Some(runtime) = runtime else {
         return (StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":{"code":"mediaUnavailable","message":"No media deployment is configured"}}))).into_response();
     };
-    match dispatch(runtime, host, request, request.uri.path()).await {
+    match dispatch(runtime, events, request, request.uri.path()).await {
         Ok(result) => Json(result).into_response(),
         Err(error) => {
             let (status, code) = match error {
@@ -222,7 +221,7 @@ pub(super) async fn handle(host: &Host, request: &Input<'_>) -> Response {
 
 async fn dispatch(
     runtime: &CallRuntime,
-    host: &Host,
+    events: &dyn CallEvents,
     request: &Input<'_>,
     path: &str,
 ) -> Result<Value, Failure> {
@@ -249,14 +248,14 @@ async fn dispatch(
     };
     if request.method == "GET" && path == "/v1/calls/watch" {
         let revision = request.cursor("afterRevision").ok_or(CallError::Invalid)?;
-        let mut updates = host.updates.subscribe();
+        let mut updates = runtime.updates.subscribe();
         let started = std::time::Instant::now();
         loop {
             let snapshot = runtime.store.read(&credential).await?;
-            if snapshot.revision != revision || started.elapsed() >= super::POLL_TIMEOUT {
+            if snapshot.revision != revision || started.elapsed() >= POLL_TIMEOUT {
                 return serde_json::to_value(snapshot).map_err(|_| CallError::Storage.into());
             }
-            let _ = tokio::time::timeout(super::EXTERNAL_HOST_RECHECK, updates.changed()).await;
+            let _ = tokio::time::timeout(EXTERNAL_HOST_RECHECK, updates.changed()).await;
         }
     }
     let lock = runtime.operation_lock(&key)?;
@@ -328,22 +327,28 @@ async fn dispatch(
                 .join(&credential, &decode::<Join>(request)?.device_id)
                 .await?;
             if grant.call.channel_id.is_some() {
-                host.meetings
-                    .register(&grant)
+                events
+                    .register(
+                        &grant.call.id,
+                        grant.call.media_epoch,
+                        &grant.participant_id,
+                        &grant.member.id,
+                        grant.microphone,
+                    )
                     .await
                     .map_err(|_| CallError::Storage)?;
             }
-            let ticket = runtime.media.ready().await?.issue_join(
-                &grant.call.media_room,
-                &grant.participant_id,
-                MediaPermissions {
-                    microphone: grant.microphone,
-                    screen: grant.member.role.can_share_screen(),
-                    subscribe: true,
-                },
-            )?;
+            let ticket = runtime
+                .media
+                .join(
+                    &grant.call.media_room,
+                    &grant.participant_id,
+                    grant.microphone,
+                    grant.member.role.can_share_screen(),
+                )
+                .await?;
             return Ok(
-                json!({"call":grant.call,"member":grant.member,"microphone":grant.microphone,"participantId":ticket.participant_id,"serverUrl":ticket.server_url,"participantToken":ticket.token(),"expiresAt":ticket.expires_at}),
+                json!({"call":grant.call,"member":grant.member,"microphone":grant.microphone,"participantId":ticket.participant_id,"serverUrl":ticket.server_url,"participantToken":ticket.token,"expiresAt":ticket.expires_at}),
             );
         }
         ("POST", "/v1/calls/device") => {
@@ -361,16 +366,65 @@ async fn dispatch(
         _ => return Err(CallError::Invalid.into()),
     };
     if snapshot.media_state == MediaState::Closing {
-        host.meetings
+        events
             .finish(&snapshot.id)
             .await
             .map_err(|_| CallError::Storage)?;
     }
     let snapshot = runtime.reconcile(snapshot).await?;
-    host.updates.send_replace(());
+    runtime.updates.send_replace(());
     serde_json::to_value(snapshot).map_err(|_| CallError::Storage.into())
 }
 
 fn decode<T: serde::de::DeserializeOwned>(request: &Input<'_>) -> Result<T, Failure> {
     request.decode().ok_or(CallError::Invalid.into())
 }
+
+#[async_trait::async_trait]
+impl CallAccess for CallRuntime {
+    async fn read(&self, token: &str) -> anyhow::Result<CallSnapshot> {
+        Ok(self
+            .store
+            .read(&MemberCredential::parse(token.into())?)
+            .await?)
+    }
+    fn operation_lock(&self, key: &str) -> anyhow::Result<Arc<tokio::sync::Mutex<()>>> {
+        self.operation_lock(key)
+            .map_err(|_| CallError::Storage.into())
+    }
+    async fn snapshot(
+        &self,
+        db: &mut SqliteConnection,
+        call_id: &str,
+    ) -> anyhow::Result<CallSnapshot> {
+        let row = sqlx::query("SELECT snapshot FROM media_calls WHERE id=?")
+            .bind(call_id)
+            .fetch_one(db)
+            .await?;
+        Ok(serde_json::from_str(&sqlx::Row::try_get::<String, _>(
+            &row, 0,
+        )?)?)
+    }
+
+    // Invalidate the room itself on explicit withdrawal. Removing a participant
+    // alone leaves a previously issued self-hosted LiveKit ticket usable.
+    async fn rotate(
+        &self,
+        db: &mut SqliteConnection,
+        mut call: CallSnapshot,
+    ) -> anyhow::Result<()> {
+        call.media_state = MediaState::Rotating {
+            previous_room: call.media_room.clone(),
+        };
+        call.media_epoch = call.media_epoch.checked_add(1).ok_or(CallError::Conflict)?;
+        call.revision = call.revision.checked_add(1).ok_or(CallError::Conflict)?;
+        call.media_room = MemberCredential::generate().expose().to_owned();
+        sqlx::query("UPDATE media_calls SET snapshot=? WHERE id=?")
+            .bind(serde_json::to_string(&call)?)
+            .bind(&call.id)
+            .execute(db)
+            .await?;
+        Ok(())
+    }
+}
+pub mod admin;

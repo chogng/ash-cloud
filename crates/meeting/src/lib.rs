@@ -3,18 +3,16 @@
 mod assignments;
 mod minutes;
 
-use super::{Host, Input};
 use anyhow::{Result, anyhow};
-use ash_collab::channels::{
-    self, ChannelCredential, ChannelMember, ChannelResourceKind, ChannelResourceParams, ChannelRole,
+use ash_cloud_collaboration_api::{
+    CallAccess, CallEvents, CallSnapshot, ChannelAccess, ChannelMember, ChannelRole, Input,
+    MediaState, Participant, RecorderMedia,
 };
 use axum::{
     Json,
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use call::{CallSnapshot, MediaState, MemberCredential};
-use livekit_protocol::{ParticipantInfo, TrackSource, TrackType};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -28,6 +26,14 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::Mutex;
+
+/// Borrowed ports for a single request. No domain depends on a Cloud host.
+pub struct Context<'a> {
+    pub channels: &'a dyn ChannelAccess,
+    pub calls: Option<(&'a dyn CallAccess, &'a dyn RecorderMedia)>,
+    pub meetings: &'a Meetings,
+    pub updates: &'a tokio::sync::watch::Sender<()>,
+}
 
 const LEASE_MS: u64 = 12_000;
 const PAGE: usize = 40;
@@ -273,9 +279,9 @@ impl Meeting {
     }
 }
 
-pub(super) struct Meetings(Mutex<SqliteConnection>);
+pub struct Meetings(Mutex<SqliteConnection>);
 impl Meetings {
-    pub(super) async fn open(path: &Path) -> Result<Self> {
+    pub async fn open(path: &Path) -> Result<Self> {
         let mut db = SqliteConnection::connect_with(
             &SqliteConnectOptions::new()
                 .filename(path)
@@ -287,28 +293,37 @@ impl Meetings {
             .await?;
         Ok(Self(Mutex::new(db)))
     }
-
-    pub(super) async fn register(&self, grant: &call::JoinGrant) -> Result<()> {
+}
+#[async_trait::async_trait]
+impl CallEvents for Meetings {
+    async fn register(
+        &self,
+        call: &str,
+        epoch: u64,
+        participant: &str,
+        member: &str,
+        microphone: bool,
+    ) -> Result<()> {
         let mut db = self.0.lock().await;
         let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
         sqlx::query("DELETE FROM meeting_sources WHERE call_id=? AND epoch<?")
-            .bind(&grant.call.id)
-            .bind(grant.call.media_epoch as i64)
+            .bind(call)
+            .bind(epoch as i64)
             .execute(&mut *tx)
             .await?;
         sqlx::query("INSERT OR REPLACE INTO meeting_sources VALUES(?,?,?,?,?)")
-            .bind(&grant.call.id)
-            .bind(grant.call.media_epoch as i64)
-            .bind(&grant.participant_id)
-            .bind(&grant.member.id)
-            .bind(grant.microphone)
+            .bind(call)
+            .bind(epoch as i64)
+            .bind(participant)
+            .bind(member)
+            .bind(microphone)
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
         Ok(())
     }
 
-    pub(super) async fn finish(&self, call_id: &str) -> Result<()> {
+    async fn finish(&self, call_id: &str) -> Result<()> {
         let mut db = self.0.lock().await;
         let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
         if let Some(row) = active(&mut tx, call_id).await? {
@@ -319,27 +334,37 @@ impl Meetings {
         tx.commit().await?;
         Ok(())
     }
+}
+impl Meetings {
     // Also runs when the recorder disappears without sending a final request.
-    pub(super) async fn recover(&self, media: &super::media::Media) -> Result<()> {
+    pub async fn recover(&self, calls: &dyn CallAccess, media: &dyn RecorderMedia) -> Result<()> {
         let mut stale = vec![];
         {
             let mut db = self.0.lock().await;
             let rows = sqlx::query(
-                "SELECT m.call_id FROM meetings m JOIN media_calls c ON m.call_id=c.id
-                 WHERE m.ended=0 AND (json_extract(c.snapshot,'$.mediaState.state') IN ('closed','closing')
-                 OR json_extract(m.data,'$.deadline') BETWEEN 1 AND ?)",
+                "SELECT call_id,json_extract(data,'$.deadline') FROM meetings WHERE ended=0",
             )
-            .bind(now() as i64)
             .fetch_all(&mut *db)
             .await?;
             for row in rows {
                 let call_id: String = row.try_get(0)?;
+                // Healthy meetings need no writer lock. Repeat both checks below
+                // after acquiring it so a racing heartbeat can still renew.
+                let deadline: i64 = row.try_get(1)?;
+                if (deadline == 0 || deadline > now() as i64)
+                    && !matches!(
+                        calls.snapshot(&mut db, &call_id).await?.media_state,
+                        MediaState::Closing | MediaState::Closed
+                    )
+                {
+                    continue;
+                }
                 let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
                 let Some(row) = active(&mut tx, &call_id).await? else {
                     continue;
                 };
                 let mut m = Meeting::from_row(&row)?;
-                let call = snapshot(&mut tx, &call_id).await?;
+                let call = calls.snapshot(&mut tx, &call_id).await?;
                 if matches!(call.media_state, MediaState::Closed | MediaState::Closing) {
                     m.end();
                 } else if m.deadline != 0 && m.deadline <= now() {
@@ -353,18 +378,10 @@ impl Meetings {
             }
         }
         for (room, bot) in stale {
-            let _ = media.rooms.remove_participant(&room, &bot).await;
+            let _ = media.remove(&room, &bot).await;
         }
         Ok(())
     }
-}
-
-async fn snapshot(db: &mut SqliteConnection, call_id: &str) -> Result<CallSnapshot> {
-    let row = sqlx::query("SELECT snapshot FROM media_calls WHERE id=?")
-        .bind(call_id)
-        .fetch_one(db)
-        .await?;
-    Ok(serde_json::from_str(&row.try_get::<String, _>(0)?)?)
 }
 
 async fn active(db: &mut SqliteConnection, call_id: &str) -> Result<Option<SqliteRow>> {
@@ -376,11 +393,15 @@ async fn active(db: &mut SqliteConnection, call_id: &str) -> Result<Option<Sqlit
     )
 }
 
-async fn identity(db: &mut SqliteConnection, token: &str) -> Result<(String, ChannelMember)> {
-    channels::resource_identity(db, &digest(token), ChannelResourceKind::Call)
+async fn identity(
+    host: &Context<'_>,
+    db: &mut SqliteConnection,
+    token: &str,
+) -> Result<(String, ChannelMember)> {
+    host.channels
+        .identity(db, token)
         .await
-        .map_err(|_| reject(DENIED))?
-        .ok_or_else(|| reject(DENIED))
+        .map_err(|_| reject(DENIED))
 }
 
 fn page(meetings: Vec<Value>, segments: Vec<Value>, more: bool) -> Value {
@@ -422,33 +443,23 @@ async fn detail(
 }
 
 async fn channel_grant(
-    host: &Host,
+    host: &Context<'_>,
     token: &str,
     space_id: String,
     channel_id: String,
 ) -> Result<String> {
-    let account = ChannelCredential::parse(token.into()).map_err(|_| reject(DENIED))?;
-    let grant = host
-        .channels
-        .resource(
-            &account,
-            ChannelResourceParams {
-                space_id,
-                channel_id,
-            },
-            ChannelResourceKind::Call,
-        )
+    host.channels
+        .grant(token, space_id, channel_id)
         .await
-        .map_err(|_| reject(DENIED))?;
-    Ok(grant.credential)
+        .map_err(|_| reject(DENIED))
 }
 
-async fn history(host: &Host, request: &Input<'_>) -> Result<Value> {
+async fn history(host: &Context<'_>, request: &Input<'_>) -> Result<Value> {
     let p: History = request.decode().ok_or_else(|| reject(INVALID))?;
     let grant = channel_grant(host, request.token, p.space_id, p.channel_id).await?;
     let mut db = host.meetings.0.lock().await;
     let mut tx = db.begin().await?;
-    let (call_id, actor) = identity(&mut tx, &grant).await?;
+    let (call_id, actor) = identity(host, &mut tx, &grant).await?;
     let result = if let Some(id) = p.meeting_id {
         let row = sqlx::query("SELECT ordinal,data FROM meetings WHERE call_id=? AND id=?")
             .bind(&call_id)
@@ -509,11 +520,13 @@ impl Roster {
     async fn load(
         db: &mut SqliteConnection,
         call: &CallSnapshot,
-        people: Vec<ParticipantInfo>,
+        people: Vec<Participant>,
+        channels: &dyn ChannelAccess,
     ) -> Result<Self> {
-        let members = channels::resource_members(db, &call.id)
-            .await?
-            .ok_or_else(|| reject(DENIED))?;
+        let members = channels
+            .members(db, &call.id)
+            .await
+            .map_err(|_| reject(DENIED))?;
         let mut roster = Self::default();
         for person in people {
             if person.identity.starts_with("meeting-") {
@@ -542,15 +555,11 @@ impl Roster {
             if !source.try_get::<bool, _>(1)? || actor.role == ChannelRole::Viewer {
                 continue;
             }
-            for track in &person.tracks {
-                if track.r#type() == TrackType::Audio && track.source() == TrackSource::Microphone {
-                    roster
-                        .tracks
-                        .insert(track.sid.clone(), person.identity.clone());
-                    roster
-                        .publishers
-                        .insert(person.identity.clone(), actor.clone());
-                }
+            for track in person.microphones {
+                roster.tracks.insert(track, person.identity.clone());
+                roster
+                    .publishers
+                    .insert(person.identity.clone(), actor.clone());
             }
         }
         Ok(roster)
@@ -607,33 +616,11 @@ impl Roster {
     }
 }
 
-// Invalidate the room itself on explicit withdrawal. Removing a participant
-// alone leaves a previously issued self-hosted LiveKit ticket usable.
-async fn rotate(db: &mut SqliteConnection, mut call: CallSnapshot) -> Result<()> {
-    call.media_state = MediaState::Rotating {
-        previous_room: call.media_room.clone(),
-    };
-    call.media_epoch = call
-        .media_epoch
-        .checked_add(1)
-        .ok_or_else(|| reject(STALE))?;
-    call.revision = call.revision.checked_add(1).ok_or_else(|| reject(STALE))?;
-    call.media_room = MemberCredential::generate().expose().to_owned();
-    sqlx::query("UPDATE media_calls SET snapshot=? WHERE id=?")
-        .bind(serde_json::to_string(&call)?)
-        .bind(&call.id)
-        .execute(db)
-        .await?;
-    Ok(())
-}
-
-async fn control(host: &Host, request: &Input<'_>) -> Result<Value> {
+async fn control(host: &Context<'_>, request: &Input<'_>) -> Result<Value> {
     let action: Action = request.decode().ok_or_else(|| reject(INVALID))?;
-    let calls = host.calls.as_ref().ok_or_else(|| reject(UNAVAILABLE))?;
-    let credential = MemberCredential::parse(request.token.into()).map_err(|_| reject(DENIED))?;
+    let (calls, media) = host.calls.ok_or_else(|| reject(UNAVAILABLE))?;
     let call = calls
-        .store
-        .read(&credential)
+        .read(request.token)
         .await
         .map_err(|_| reject(DENIED))?;
     require(call.channel_id.is_some(), DENIED)?;
@@ -647,13 +634,11 @@ async fn control(host: &Host, request: &Input<'_>) -> Result<Value> {
         action,
         Action::Start { .. } | Action::Tick { .. } | Action::Consent { .. } | Action::Resume { .. }
     );
-    let service = if matches!(action, Action::Tick { .. }) {
-        Some(calls.media.ready().await.map_err(|_| reject(UNAVAILABLE))?)
-    } else {
-        None
-    };
+    if matches!(action, Action::Tick { .. }) {
+        media.prepare().await.map_err(|_| reject(UNAVAILABLE))?;
+    }
     let people = if inspect && call.media_state == MediaState::Ready {
-        match calls.media.rooms.list_participants(&call.media_room).await {
+        match media.participants(&call.media_room).await {
             Ok(people) => Some(people),
             Err(_) if declining => None,
             Err(_) => return Err(reject(UNAVAILABLE)),
@@ -664,9 +649,9 @@ async fn control(host: &Host, request: &Input<'_>) -> Result<Value> {
     };
     let mut db = host.meetings.0.lock().await;
     let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
-    let (call_id, actor) = identity(&mut tx, request.token).await?;
+    let (call_id, actor) = identity(host, &mut tx, request.token).await?;
     require(
-        call_id == call.id && snapshot(&mut tx, &call_id).await? == call,
+        call_id == call.id && calls.snapshot(&mut tx, &call_id).await? == call,
         STALE,
     )?;
     let current = active(&mut tx, &call_id).await?;
@@ -681,7 +666,7 @@ async fn control(host: &Host, request: &Input<'_>) -> Result<Value> {
         return Ok(result);
     }
     let roster = if let Some(people) = people {
-        Roster::load(&mut tx, &call, people).await?
+        Roster::load(&mut tx, &call, people, host.channels).await?
     } else {
         Roster::default()
     };
@@ -830,16 +815,10 @@ async fn control(host: &Host, request: &Input<'_>) -> Result<Value> {
                         if m.recording {
                             m.invalidate();
                         }
-                        let grant = service.ok_or_else(|| reject(UNAVAILABLE))?.issue_join(
-                            &call.media_room,
-                            &m.bot(),
-                            livekit_api::MediaPermissions {
-                                microphone: false,
-                                screen: false,
-                                subscribe: true,
-                            },
-                        )?;
-                        ticket = json!({"serverUrl":grant.server_url,"token":grant.token()});
+                        let grant = media
+                            .recorder(&call.media_room, &m.bot())
+                            .map_err(|_| reject(UNAVAILABLE))?;
+                        ticket = json!({"serverUrl":grant.server_url,"token":grant.token});
                     }
                 }
             }
@@ -855,7 +834,10 @@ async fn control(host: &Host, request: &Input<'_>) -> Result<Value> {
         _ => return Err(reject(STALE)),
     }
     if withdraw {
-        rotate(&mut tx, call.clone()).await?;
+        calls
+            .rotate(&mut tx, call.clone())
+            .await
+            .map_err(|_| reject(STALE))?;
     }
     m.save(&mut tx).await?;
     tx.commit().await?;
@@ -864,24 +846,18 @@ async fn control(host: &Host, request: &Input<'_>) -> Result<Value> {
         host.updates.send_replace(());
     }
     if previous != m.bot() {
-        let _ = calls
-            .media
-            .rooms
-            .remove_participant(&call.media_room, &previous)
-            .await;
+        let _ = media.remove(&call.media_room, &previous).await;
     }
     if !subscribe.is_empty() {
-        calls
-            .media
-            .rooms
-            .update_subscriptions(&call.media_room, &m.bot(), subscribe, true)
+        media
+            .subscribe(&call.media_room, &m.bot(), subscribe)
             .await
             .map_err(|_| reject(UNAVAILABLE))?;
     }
     Ok(response.unwrap_or(page(vec![m.info(row.try_get(0)?, &actor)], vec![], false)))
 }
 
-pub(super) async fn handle(host: &Host, request: &Input<'_>) -> Response {
+pub async fn handle(host: &Context<'_>, request: &Input<'_>) -> Response {
     let result = if request.method != "POST" {
         Err(reject(INVALID))
     } else if request.uri.path() == "/v1/channels/meetings" {
@@ -926,21 +902,21 @@ mod tests {
     #[test]
     fn expiry_and_pause_retire_the_old_lease_and_generation() {
         let mut m = Meeting::default();
-        let lease = MemberCredential::generate();
-        m.acquire(lease.expose(), &owner()).unwrap();
+        let lease = format!("{}{}", id(), id());
+        m.acquire(lease.as_str(), &owner()).unwrap();
         let first = m.bot();
-        assert!(m.owns(lease.expose(), &owner()));
+        assert!(m.owns(lease.as_str(), &owner()));
         m.deadline = now().saturating_sub(1);
         assert_eq!(m.state(), "paused");
-        assert!(!m.owns(lease.expose(), &owner()));
+        assert!(!m.owns(lease.as_str(), &owner()));
         m.pause(true);
-        let next = MemberCredential::generate();
-        m.acquire(next.expose(), &owner()).unwrap();
+        let next = format!("{}{}", id(), id());
+        m.acquire(next.as_str(), &owner()).unwrap();
         assert_ne!(m.bot(), first);
-        assert!(!m.owns(lease.expose(), &owner()));
-        assert!(m.owns(next.expose(), &owner()));
+        assert!(!m.owns(lease.as_str(), &owner()));
+        assert!(m.owns(next.as_str(), &owner()));
         m.end();
-        assert!(!m.owns(next.expose(), &owner()));
+        assert!(!m.owns(next.as_str(), &owner()));
         assert_eq!(m.state(), "ended");
     }
 
@@ -969,7 +945,7 @@ mod tests {
     #[test]
     fn unknown_attendees_block_and_only_confirmed_people_can_read() {
         let mut m = Meeting::default();
-        m.acquire(MemberCredential::generate().expose(), &owner())
+        m.acquire(format!("{}{}", id(), id()).as_str(), &owner())
             .unwrap();
         let mut roster = Roster::default();
         roster.present.extend(["owner".into(), "viewer".into()]);
@@ -990,3 +966,4 @@ mod tests {
         assert_eq!(roster.pending(&m), 0);
     }
 }
+pub mod admin;

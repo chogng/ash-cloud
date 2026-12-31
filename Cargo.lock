@@ -221,25 +221,84 @@ dependencies = [
 ]
 
 [[package]]
-name = "ash-cloud-collaboration"
+name = "ash-cloud-call"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "ash-call",
- "ash-collab",
- "ash-livekit-api",
- "ash-secrets",
+ "ash-cloud-collaboration-api",
+ "async-trait",
  "axum",
- "livekit-api",
- "livekit-protocol",
  "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+]
+
+[[package]]
+name = "ash-cloud-channel"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ash-cloud-collaboration-api",
+ "ash-collab",
+ "async-trait",
+ "axum",
  "serde_json",
  "sha2 0.10.9",
  "sqlx",
+ "tokio",
+]
+
+[[package]]
+name = "ash-cloud-collab"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ash-cloud-collaboration-api",
+ "ash-collab",
+ "axum",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+]
+
+[[package]]
+name = "ash-cloud-collaboration"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ash-cloud-call",
+ "ash-cloud-channel",
+ "ash-cloud-collab",
+ "ash-cloud-collaboration-api",
+ "ash-cloud-media",
+ "ash-cloud-meeting",
+ "ash-secrets",
+ "axum",
+ "serde",
+ "serde_json",
+ "sqlx",
  "subtle",
+ "tempfile",
  "tokio",
  "url",
- "uuid",
+]
+
+[[package]]
+name = "ash-cloud-collaboration-api"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ash-call-contract",
+ "ash-collab-contract",
+ "async-trait",
+ "axum",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
 ]
 
 [[package]]
@@ -251,6 +310,39 @@ dependencies = [
  "bytes",
  "tempfile",
  "thiserror 2.0.27",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "ash-cloud-media"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ash-cloud-collaboration-api",
+ "ash-livekit-api",
+ "ash-secrets",
+ "async-trait",
+ "livekit-api",
+ "livekit-protocol",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "ash-cloud-meeting"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ash-cloud-collaboration-api",
+ "async-trait",
+ "axum",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
  "tokio",
  "uuid",
 ]

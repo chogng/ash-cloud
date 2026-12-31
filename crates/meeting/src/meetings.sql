@@ -52,3 +52,10 @@ CREATE TABLE IF NOT EXISTS meeting_outputs (
     PRIMARY KEY(meeting_id, version),
     UNIQUE(meeting_id, author, operation)
 );
+
+-- Opt in explicitly. A missing row means indefinite retention.
+CREATE TABLE IF NOT EXISTS meeting_policy (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    days INTEGER NOT NULL CHECK(days BETWEEN 0 AND 3650)
+);
+CREATE INDEX IF NOT EXISTS meeting_expiry ON meetings(ended) WHERE ended>0;

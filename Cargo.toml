@@ -9,6 +9,26 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+ash-cloud-collaboration-api = { path = "crates/collaboration-api" }
+ash-cloud-collab = { path = "crates/collab" }
+ash-cloud-channel = { path = "crates/channel" }
+ash-cloud-call = { path = "crates/call" }
+ash-cloud-meeting = { path = "crates/meeting" }
+ash-cloud-media = { path = "crates/media" }
+axum = "0.8"
+url = "2"
+sha2 = "0.10"
+sqlx = { version = "=0.9.1", default-features = false, features = ["sqlite-bundled", "runtime-tokio"] }
+async-trait = "0.1"
+# Pin all Ash libraries and their wire types together.
+ash-call-contract = { git = "https://github.com/chogng/ash.git", rev = "abfdf23670801322c92afa5b35d7bb8d9748a79f" }
+ash-collab-contract = { git = "https://github.com/chogng/ash.git", rev = "abfdf23670801322c92afa5b35d7bb8d9748a79f" }
+ash-collab = { git = "https://github.com/chogng/ash.git", rev = "abfdf23670801322c92afa5b35d7bb8d9748a79f" }
+call = { package = "ash-call", git = "https://github.com/chogng/ash.git", rev = "abfdf23670801322c92afa5b35d7bb8d9748a79f" }
+ash-secrets = { git = "https://github.com/chogng/ash.git", rev = "abfdf23670801322c92afa5b35d7bb8d9748a79f" }
+livekit-api = { package = "ash-livekit-api", git = "https://github.com/chogng/ash.git", rev = "abfdf23670801322c92afa5b35d7bb8d9748a79f" }
+livekit-sdk-api = { package = "livekit-api", version = "=0.12.3", default-features = false, features = ["services", "rustls-tls-webpki-roots"] }
+livekit-protocol = { version = "=0.13.0", default-features = false }
 ash-cloud-collaboration = { path = "crates/collaboration" }
 ash-cloud-accounts = { path = "crates/accounts" }
 ash-cloud-auth = { path = "crates/auth" }

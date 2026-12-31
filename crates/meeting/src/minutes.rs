@@ -1,9 +1,9 @@
 //! Versioned, cited minutes share the transcript's authorization boundary.
 use super::{
-    DENIED, Host, INVALID, Input, Meeting, STALE, channel_grant, identity, now, reject, require,
+    Context, DENIED, INVALID, Input, Meeting, STALE, channel_grant, identity, now, reject, require,
 };
 use anyhow::Result;
-use ash_collab::channels::ChannelRole;
+use ash_cloud_collaboration_api::ChannelRole;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Connection, Row, SqliteConnection};
@@ -49,7 +49,7 @@ pub(super) async fn latest(db: &mut SqliteConnection, meeting: &str) -> Result<O
         .transpose()
 }
 
-pub(super) async fn save(host: &Host, request: &Input<'_>) -> Result<Value> {
+pub(super) async fn save(host: &Context<'_>, request: &Input<'_>) -> Result<Value> {
     require(request.body.len() <= 256 * 1024, INVALID)?;
     let p: Save = request.decode().ok_or_else(|| reject(INVALID))?;
     require(
@@ -64,7 +64,7 @@ pub(super) async fn save(host: &Host, request: &Input<'_>) -> Result<Value> {
     let grant = channel_grant(host, request.token, p.space_id, p.channel_id).await?;
     let mut db = host.meetings.0.lock().await;
     let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
-    let (call, actor) = identity(&mut tx, &grant).await?;
+    let (call, actor) = identity(host, &mut tx, &grant).await?;
     let row = sqlx::query("SELECT data FROM meetings WHERE call_id=? AND id=?")
         .bind(&call)
         .bind(&p.meeting_id)
