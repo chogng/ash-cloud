@@ -126,10 +126,10 @@ jobs:
           sudo systemctl start "user@$(id -u).service"
           XDG_RUNTIME_DIR="/run/user/$(id -u)"
           export XDG_RUNTIME_DIR
-          python3 scripts/check-install.py target/dist --systemd
+          python3 scripts/check-install.py target/dist --systemd --check-release
       - name: Test installed CLI
         if: runner.os != 'Linux'
-        run: python3 scripts/check-install.py target/dist
+        run: python3 scripts/check-install.py target/dist --check-release
       - uses: actions/upload-artifact@v6
         with:
           name: archive-${{ matrix.platform }}

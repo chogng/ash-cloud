@@ -232,7 +232,7 @@ dependencies = [
 
 [[package]]
 name = "ash-cloud"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "ash-async-utils",
@@ -271,7 +271,7 @@ dependencies = [
 
 [[package]]
 name = "ash-cloud-accounts"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ash-cloud-auth",
  "ash-cloud-protocol",
@@ -283,7 +283,7 @@ dependencies = [
 
 [[package]]
 name = "ash-cloud-auth"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ash-cloud-protocol",
  "hex",
@@ -296,7 +296,7 @@ dependencies = [
 
 [[package]]
 name = "ash-cloud-call"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "ash-call",
@@ -311,7 +311,7 @@ dependencies = [
 
 [[package]]
 name = "ash-cloud-channel"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "ash-cloud-collaboration-api",
@@ -326,7 +326,7 @@ dependencies = [
 
 [[package]]
 name = "ash-cloud-collab"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "ash-cloud-collaboration-api",
@@ -340,7 +340,7 @@ dependencies = [
 
 [[package]]
 name = "ash-cloud-collaboration"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "ash-cloud-call",
@@ -362,7 +362,7 @@ dependencies = [
 
 [[package]]
 name = "ash-cloud-collaboration-api"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "ash-call-contract",
@@ -377,7 +377,7 @@ dependencies = [
 
 [[package]]
 name = "ash-cloud-files"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ash-cloud-protocol",
  "ash-cloud-storage",
@@ -390,7 +390,7 @@ dependencies = [
 
 [[package]]
 name = "ash-cloud-media"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "ash-cloud-collaboration-api",
@@ -407,7 +407,7 @@ dependencies = [
 
 [[package]]
 name = "ash-cloud-meeting"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "ash-cloud-collaboration-api",
@@ -423,14 +423,14 @@ dependencies = [
 
 [[package]]
 name = "ash-cloud-protocol"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "ash-cloud-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "ash-cloud-accounts",
@@ -462,7 +462,7 @@ dependencies = [
 
 [[package]]
 name = "ash-cloud-share"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ash-cloud-protocol",
  "ash-cloud-storage",
@@ -478,7 +478,7 @@ dependencies = [
 
 [[package]]
 name = "ash-cloud-sites"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ash-cloud-protocol",
  "ash-cloud-storage",
@@ -490,7 +490,7 @@ dependencies = [
 
 [[package]]
 name = "ash-cloud-storage"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "fs2",
@@ -504,7 +504,7 @@ dependencies = [
 
 [[package]]
 name = "ash-cloud-sync"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ash-cloud-files",
  "ash-cloud-share",

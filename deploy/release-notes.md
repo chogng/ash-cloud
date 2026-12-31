@@ -1,3 +1,9 @@
+### Upgrading from v0.1.0
+
+The built-in updater now verifies GitHub HTTPS using bundled public roots. The v0.1.0 executable cannot download this fix itself. Stop the server and back up your data first. Use `brew update && brew upgrade ash-cloud` for Homebrew installations. For portable installations, verify the new archive against `SHA256SUMS` and replace only the executable. Keep your original data directory and startup options. Check existing data with `ash-cloud admin check` before restarting.
+
+### Install
+
 Run Ash Cloud on a trusted LAN. The single executable includes the console, HTTPS server and SQLite. Only the host needs to install it for sharing, sites, files and collaboration.
 
 ### macOS and Linux

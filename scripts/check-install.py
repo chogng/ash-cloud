@@ -10,7 +10,7 @@ import tempfile
 from smoke import free_port_pair
 
 
-def check(dist, root, systemd):
+def check(dist, root, systemd, check_release):
     windows = os.name == "nt"
     env = {k: v for k, v in os.environ.items() if not k.startswith("ASH_")}
     source = root / "assets"
@@ -65,6 +65,12 @@ cp "$ASH_TEST_ASSETS/${3##*/}" "$2"
         assert run(binary, "--version").strip() == f"ash-cloud {version}"
         print(f"Passed {command[0]} install, checksum failure and duplicate install")
     run(binary, "update", "--check", "--version", version)
+    if check_release:
+        # A pinned version skips the HTTPS request. Exercise the shipped TLS
+        # client with GitHub's real redirect and certificate chain as well.
+        result = run(binary, "update", "--check")
+        assert f"Current: {version}  Release: " in result, result
+        print("Passed online update check against GitHub Releases")
     run(binary, "update", "--version", "0.0.0", fail=True)
     if systemd:
         assert sys.platform == "linux"
@@ -94,6 +100,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("dist", type=Path)
     parser.add_argument("--systemd", action="store_true", help="Only on a disposable Linux runner")
+    parser.add_argument("--check-release", action="store_true", help="Query the live stable release")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temp:
-        check(args.dist.resolve(), Path(temp).resolve(), args.systemd)
+        check(args.dist.resolve(), Path(temp).resolve(), args.systemd, args.check_release)

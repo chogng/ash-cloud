@@ -33,7 +33,7 @@ brew install chogng/tap/ash-cloud
 irm https://github.com/chogng/ash-cloud/releases/latest/download/install.ps1 | iex
 ```
 
-The scripts download the latest stable release, check its SHA-256 digest and version, and refuse to overwrite an existing executable. They do not start the server. The shell installer uses `~/.local/bin`. Add it to your shell profile if absent. PowerShell adds `%LOCALAPPDATA%\Programs\ash-cloud\bin` to the user PATH. Set `ASH_CLOUD_BIN_DIR` to choose an absolute directory (manage PATH yourself) or `ASH_CLOUD_VERSION` to pin a release such as `0.1.0`. Review the [shell](https://github.com/chogng/ash-cloud/blob/main/deploy/install.sh) or [PowerShell](https://github.com/chogng/ash-cloud/blob/main/deploy/install.ps1) script before running if desired.
+The scripts download the latest stable release, check its SHA-256 digest and version, and refuse to overwrite an existing executable. They do not start the server. The shell installer uses `~/.local/bin`. Add it to your shell profile if absent. PowerShell adds `%LOCALAPPDATA%\Programs\ash-cloud\bin` to the user PATH. Set `ASH_CLOUD_BIN_DIR` to choose an absolute directory (manage PATH yourself) or `ASH_CLOUD_VERSION` to pin a release such as `0.1.1`. Review the [shell](https://github.com/chogng/ash-cloud/blob/main/deploy/install.sh) or [PowerShell](https://github.com/chogng/ash-cloud/blob/main/deploy/install.ps1) script before running if desired.
 
 **Upgrading from ash-collab-server?** [Import its database](docs/collaboration.md#import-an-existing-host) before starting this version for the first time.
 
@@ -326,6 +326,8 @@ The share, site, file and device list endpoints accept `?limit=100&offset=0`. Th
 ## Backup and updates
 
 ### Updating the program
+
+**Upgrading from v0.1.0** — The first release cannot validate GitHub's HTTPS certificate. Homebrew users can upgrade normally with Homebrew. For a portable installation, stop the server, back up the data and replace just the executable with the verified v0.1.1 or later download. Keep the original data directory and startup options. Run `ash-cloud admin check` on an existing database before restarting. Subsequent releases support the built-in updater.
 
 For a shell, PowerShell or manually extracted installation, use `ash-cloud update --check` to query GitHub without installing, `ash-cloud update` for the latest stable version, or `ash-cloud update --version X.Y.Z` for a specific newer release. Downgrades are refused. Supply the original `--data-dir` or `ASH_CLOUD_DATA`. Finish active calls and jobs first.
 

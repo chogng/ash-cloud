@@ -31,7 +31,7 @@ irm https://github.com/chogng/ash-cloud/releases/latest/download/install.ps1 | i
 
 默认安装到 `%LOCALAPPDATA%\Programs\ash-cloud\bin`，并将该目录加入用户 PATH。
 
-两个脚本都拒绝覆盖同名程序。可在安装前设置环境变量 `ASH_CLOUD_VERSION=0.1.0` 指定版本，或用 `ASH_CLOUD_BIN_DIR` 指定绝对路径并自行维护 PATH。也可先查看 [Shell 脚本](https://github.com/chogng/ash-cloud/blob/main/deploy/install.sh) 或 [PowerShell 脚本](https://github.com/chogng/ash-cloud/blob/main/deploy/install.ps1)。已安装的用户请看[更新](#数据与升级)。
+两个脚本都拒绝覆盖同名程序。可在安装前设置环境变量 `ASH_CLOUD_VERSION=0.1.1` 指定版本，或用 `ASH_CLOUD_BIN_DIR` 指定绝对路径并自行维护 PATH。也可先查看 [Shell 脚本](https://github.com/chogng/ash-cloud/blob/main/deploy/install.sh) 或 [PowerShell 脚本](https://github.com/chogng/ash-cloud/blob/main/deploy/install.ps1)。已安装的用户请看[更新](#数据与升级)。
 
 新安装用 `ash-cloud up` 启动。已有独立协作服务的用户，请先按下方步骤导入再启动。本文后续示例中的 `./ash-cloud` 和 `.\ash-cloud.exe` 都可以直接写成 `ash-cloud`。
 
@@ -338,6 +338,10 @@ ash-cloud remote test win --os windows -- cargo test --locked
 - 服务器本机的浏览器控制台在 [http://127.0.0.1:8876/](http://127.0.0.1:8876/)，管理密钥可在服务端用 `token` 命令查看。
 
 ## 数据与升级
+
+**从 v0.1.0 升级**
+
+v0.1.0 缺少验证 GitHub HTTPS 证书所需的根证书。Homebrew 用户可照常用 Homebrew 升级。脚本安装或手动解压的用户请先停服并备份数据，再按下方手动升级步骤校验下载包，仅替换可执行文件。沿用原数据目录和启动参数，已有数据库请先运行 `ash-cloud admin check` 再重启。从 v0.1.1 起可直接用内置更新命令。
 
 ### 脚本安装或手动解压
 
